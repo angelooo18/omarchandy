@@ -568,6 +568,9 @@ void Backend::recomputeRecommendations() {
         m["recommendRank"] = 9999;
 
         const bool langMatch = modelSupportsLanguage(langs, m_selectedLanguage);
+        m["supportsSelectedLanguage"] = langMatch;
+        m["isMultilingual"] = langs.size() >= 4;
+        m["primaryLanguageCode"] = (langs.size() == 1) ? langs.first().section('-', 0, 0).toUpper() : QString();
         if (langMatch && acc >= 0.45 && fit != "heavy") {
             // Balance accuracy vs speed according to hardware capability.
             double score = (hwKind == "gpu_high")

@@ -245,14 +245,34 @@ private slots:
         // On GPU + Spanish: English-only model is excluded; high-accuracy Cohere 2 fits GPU.
         QCOMPARE(backend.activeHardwareKind(), QString("gpu_high"));
         bool enRecommended = false;
+        bool enSupportsSel = false;
         bool heavyRecommended = false;
+        bool heavySupportsSel = false;
         for (const QVariant &v : backend.models()) {
             const QVariantMap m = v.toMap();
-            if (m["id"] == "parakeet-en") enRecommended = m["recommendedForUser"].toBool();
-            if (m["id"] == "cohere-2") heavyRecommended = m["recommendedForUser"].toBool();
+            if (m["id"] == "parakeet-en") {
+                enRecommended = m["recommendedForUser"].toBool();
+                enSupportsSel = m["supportsSelectedLanguage"].toBool();
+            }
+            if (m["id"] == "cohere-2") {
+                heavyRecommended = m["recommendedForUser"].toBool();
+                heavySupportsSel = m["supportsSelectedLanguage"].toBool();
+            }
         }
         QVERIFY(!enRecommended);
+        QVERIFY(!enSupportsSel);
         QVERIFY(heavyRecommended);
+        QVERIFY(heavySupportsSel);
+
+        // Switching selected language to English flips supportsSelectedLanguage dynamically.
+        backend.setSelectedLanguage("en");
+        for (const QVariant &v : backend.models()) {
+            const QVariantMap m = v.toMap();
+            if (m["id"] == "parakeet-en")
+                enSupportsSel = m["supportsSelectedLanguage"].toBool();
+        }
+        QVERIFY(enSupportsSel);
+        backend.setSelectedLanguage("es");
 
         // Switching to CPU drops heavy 2.2 GB model and promotes fast 208 MB model.
         backend.selectComputeTarget("cpu", "");

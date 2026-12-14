@@ -44,12 +44,6 @@ BarWidget {
     return strings.t("tooltip.idle")
   }
 
-  function glyphForState() {
-    if (isRecording) return "\u{F044A}"    // md-record_circle
-    if (isTranscribing) return "\u{F051F}" // md-timer_sand
-    return "\u{F036C}"                     // md-microphone
-  }
-
   Commons.Translations {
     id: strings
     directory: Qt.resolvedUrl("i18n")
@@ -65,7 +59,10 @@ BarWidget {
     id: button
     anchors.fill: parent
     bar: root.bar
-    text: root.glyphForState()
+    text: ""
+    labelVisible: false
+    hasVisualContent: true
+    fixedWidth: Math.round(Style.space(34))
     active: root.isRecording || root.isTranscribing
     tooltipText: root.tooltipLabel()
     onPressed: function(mouseButton) {
@@ -74,6 +71,66 @@ BarWidget {
       } else {
         if (root.svc) root.svc.reloadConfigs()
         root.popupOpen = !root.popupOpen
+      }
+    }
+
+    // Minimal Omarchandy mark: speaking circle silhouette + vertical soundwave.
+    Canvas {
+      id: logoMark
+      anchors.centerIn: parent
+      width: Math.round(Style.space(22))
+      height: Math.round(Style.space(14))
+      readonly property color markColor: button.active ? button.activeColor : button.foreground
+      onMarkColorChanged: requestPaint()
+      onWidthChanged: requestPaint()
+      onHeightChanged: requestPaint()
+      Component.onCompleted: requestPaint()
+
+      onPaint: {
+        var ctx = getContext("2d")
+        ctx.clearRect(0, 0, width, height)
+        var sx = width / 46.0
+        var sy = height / 28.0
+        var s = Math.min(sx, sy)
+        var ox = (width - 46.0 * s) / 2.0
+        var oy = (height - 28.0 * s) / 2.0
+
+        ctx.save()
+        ctx.translate(ox, oy)
+        ctx.scale(s, s)
+        ctx.fillStyle = markColor
+        ctx.strokeStyle = markColor
+
+        // Speaking circle silhouette (mouth facing right)
+        var cx = 13.0
+        var cy = 14.0
+        var r = 11.5
+        ctx.beginPath()
+        ctx.moveTo(cx, cy)
+        ctx.arc(cx, cy, r, Math.PI * 0.23, Math.PI * 1.77, false)
+        ctx.closePath()
+        ctx.fill()
+
+        // Minimal vertical rounded-cap waveform bars
+        var bars = [
+          { x: 20.5, h: 3.4 },
+          { x: 24.4, h: 6.4 },
+          { x: 28.3, h: 12.0 },
+          { x: 32.2, h: 16.4 },
+          { x: 36.1, h: 10.8 },
+          { x: 40.0, h: 8.0 },
+          { x: 43.9, h: 3.0 }
+        ]
+        ctx.lineWidth = 2.0
+        ctx.lineCap = "round"
+        for (var i = 0; i < bars.length; i++) {
+          var b = bars[i]
+          ctx.beginPath()
+          ctx.moveTo(b.x, cy - b.h / 2.0)
+          ctx.lineTo(b.x, cy + b.h / 2.0)
+          ctx.stroke()
+        }
+        ctx.restore()
       }
     }
   }

@@ -55,7 +55,7 @@ ApplicationWindow {
             const m = list[i]
             if (modelFilter === "recommended" && !m.recommendedForUser) continue
             if (modelFilter === "installed" && !m.isDownloaded) continue
-            if (modelFilter === "spanish" && !m.supportsSpanish) continue
+            if (modelFilter === "language" && !m.supportsSelectedLanguage) continue
             if (q.length > 0) {
                 const hay = (m.name + " " + m.description + " " + m.id).toLowerCase()
                 if (hay.indexOf(q) === -1) continue
@@ -83,6 +83,14 @@ ApplicationWindow {
         if (badge === "accurate") return qsTr("Most accurate")
         if (badge === "fast") return qsTr("Fastest")
         return ""
+    }
+
+    function modelLanguageChip(m) {
+        if (backend.selectedLanguage !== "auto" && m.supportsSelectedLanguage)
+            return backend.selectedLanguage.toUpperCase()
+        if (m.isMultilingual)
+            return qsTr("Multi")
+        return m.primaryLanguageCode || ""
     }
 
     function filteredHistory() {
@@ -955,7 +963,7 @@ ApplicationWindow {
                                     model: [
                                         { id: "recommended", label: qsTr("Recommended") },
                                         { id: "installed", label: qsTr("Installed") },
-                                        { id: "spanish", label: qsTr("Spanish") },
+                                        { id: "language", label: backend.selectedLanguage === "auto" ? qsTr("Multilingual") : win.languageDisplayName(backend.selectedLanguage) },
                                         { id: "all", label: qsTr("All") }
                                     ]
                                     delegate: Button {
@@ -1029,6 +1037,7 @@ ApplicationWindow {
                                     model: {
                                         void backend.models
                                         void backend.selectedModel
+                                        void backend.selectedLanguage
                                         void backend.downloadingModelId
                                         void win.modelFilter
                                         void win.modelSearch
@@ -1124,16 +1133,17 @@ ApplicationWindow {
                                                     }
 
                                                     Rectangle {
-                                                        visible: modelData.supportsSpanish
-                                                        implicitWidth: esBadge.implicitWidth + 10
+                                                        readonly property string langChip: win.modelLanguageChip(modelData)
+                                                        visible: langChip !== ""
+                                                        implicitWidth: langBadge.implicitWidth + 10
                                                         implicitHeight: 20
                                                         radius: Math.min(4, theme.radius)
                                                         color: win.surfaceColor
 
                                                         Label {
-                                                            id: esBadge
+                                                            id: langBadge
                                                             anchors.centerIn: parent
-                                                            text: "ES"
+                                                            text: parent.langChip
                                                             font.pixelSize: 11
                                                             color: win.mutedColor
                                                         }
