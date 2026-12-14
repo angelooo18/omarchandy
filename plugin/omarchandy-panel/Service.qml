@@ -24,17 +24,8 @@ Item {
   // Preferences loaded from ~/.config/omarchandy/config.json and Handy's settings_store.json
   property bool overlayPill: true
   property string overlayPosition: "bottom"
-  property bool edgeGlow: true
-  property real edgeGlowIntensity: 0.85
   property string activeModelName: ""
   property string selectedLanguage: "auto"
-
-  // Active window rect (monitor-relative logical pixels) for Edge Glow
-  property bool hasWindowRect: false
-  property real glowX: 0
-  property real glowY: 0
-  property real glowW: 0
-  property real glowH: 0
 
   readonly property bool isActive: dictationState === "recording" || dictationState === "transcribing"
   readonly property bool isRecording: dictationState === "recording"
@@ -57,7 +48,15 @@ Item {
     if (!s) return ""
     var idx = s.lastIndexOf("/")
     var base = idx >= 0 ? s.substring(idx + 1) : s
-    return base.replace(/\.gguf$/i, "").replace(/-Q\d+[_A-Za-z0-9]*$/i, "")
+    base = base.replace(/\.gguf$/i, "").replace(/-Q\d+[_A-Za-z0-9]*$/i, "")
+    var parts = base.split(/[-_]+/)
+    var titled = []
+    for (var i = 0; i < parts.length; i++) {
+      var w = parts[i]
+      if (!w) continue
+      titled.push(w.charAt(0).toUpperCase() + w.slice(1))
+    }
+    return titled.join(" ")
   }
 
   function applyState(nextState, nextMode, nextDetail) {
@@ -72,8 +71,6 @@ Item {
       elapsedSeconds = 0
       elapsedTimer.restart()
       spinnerTimer.stop()
-      if (root.edgeGlow)
-        windowRectProc.running = true
     } else if (st === "transcribing") {
       elapsedTimer.stop()
       audioLevel = 0.0
@@ -82,7 +79,6 @@ Item {
       elapsedTimer.stop()
       spinnerTimer.stop()
       audioLevel = 0.0
-      hasWindowRect = false
     }
   }
 
@@ -138,12 +134,11 @@ Item {
     command: [
       "python3", "-c",
       "import json, os; from pathlib import Path; " +
-      "cfg = {}; hs = {}; " +
       "p1 = Path(os.environ.get('XDG_CONFIG_HOME', Path.home()/'.config'))/'omarchandy/config.json'; " +
       "p2 = Path(os.environ.get('XDG_DATA_HOME', Path.home()/'.local/share'))/'com.pais.handy/settings_store.json'; " +
       "cfg = json.loads(p1.read_text()) if p1.is_file() else {}; " +
       "hs = (json.loads(p2.read_text()) if p2.is_file() else {}).get('settings', {}); " +
-      "print(json.dumps({'overlayPill': cfg.get('overlayPill', True), 'overlayPosition': cfg.get('overlayPosition', 'bottom'), 'edgeGlow': cfg.get('edgeGlow', True), 'edgeGlowIntensity': cfg.get('edgeGlowIntensity', 0.85), 'selectedModel': hs.get('selected_model', ''), 'selectedLanguage': hs.get('selected_language', 'auto')}))"
+      "print(json.dumps({'overlayPill': cfg.get('overlayPill', True), 'overlayPosition': cfg.get('overlayPosition', 'bottom'), 'selectedModel': hs.get('selected_model', ''), 'selectedLanguage': hs.get('selected_language', 'auto')}))"
     ]
     stdout: SplitParser {
       onRead: function(line) {
@@ -151,8 +146,6 @@ Item {
           var obj = JSON.parse(line)
           root.overlayPill = obj.overlayPill !== false
           root.overlayPosition = obj.overlayPosition === "top" ? "top" : "bottom"
-          root.edgeGlow = obj.edgeGlow !== false
-          root.edgeGlowIntensity = Math.max(0.2, Math.min(1.0, Number(obj.edgeGlowIntensity) || 0.85))
           root.activeModelName = root.prettyModelName(obj.selectedModel)
           root.selectedLanguage = String(obj.selectedLanguage || "auto")
         } catch (e) {}
@@ -160,43 +153,10 @@ Item {
     }
   }
 
-  // Query active window geometry in monitor-local coordinates when recording starts.
-  Process {
-    id: windowRectProc
-    command: [
-      "python3", "-c",
-      "import json, subprocess; " +
-      "w = json.loads(subprocess.check_output(['hyprctl', 'activewindow', '-j']).decode()); " +
-      "ms = json.loads(subprocess.check_output(['hyprctl', 'monitors', '-j']).decode()); " +
-      "mid = w.get('monitor'); " +
-      "m = next((x for x in ms if x.get('id') == mid), None) or (ms[0] if ms else {}); " +
-      "at = w.get('at') or [0, 0]; sz = w.get('size') or [0, 0]; " +
-      "print(json.dumps({'ok': sz[0] > 0 and sz[1] > 0, 'x': at[0] - m.get('x', 0), 'y': at[1] - m.get('y', 0), 'w': sz[0], 'h': sz[1]}))"
-    ]
-    stdout: SplitParser {
-      onRead: function(line) {
-        try {
-          var r = JSON.parse(line)
-          if (r.ok) {
-            root.glowX = Number(r.x) || 0
-            root.glowY = Number(r.y) || 0
-            root.glowW = Number(r.w) || 0
-            root.glowH = Number(r.h) || 0
-            root.hasWindowRect = true
-          } else {
-            root.hasWindowRect = false
-          }
-        } catch (e) {
-          root.hasWindowRect = false
-        }
-      }
-    }
-  }
-
   // Live PipeWire microphone amplitude stream — runs ONLY while recording!
   Process {
     id: levelStream
-    running: root.isRecording && (root.overlayPill || root.edgeGlow)
+    running: root.isRecording && root.overlayPill
     command: ["omarchandy-audio-levels"]
     stdout: SplitParser {
       onRead: function(line) {
@@ -264,66 +224,7 @@ Item {
     }
   }
 
-  // ===================== OVERLAY 1: ACTIVE WINDOW EDGE GLOW =====================
-  OverlayWindow {
-    id: glowOverlay
-    shown: root.edgeGlow && root.isActive && root.hasWindowRect
-    shownKeyboardFocus: WlrKeyboardFocus.None
-    WlrLayershell.namespace: "omarchandy-glow"
-    mask: Region {}
-
-    Item {
-      id: glowFrame
-      x: root.glowX
-      y: root.glowY
-      width: root.glowW
-      height: root.glowH
-
-      readonly property real pulseBoost: root.isRecording
-        ? (0.68 + root.audioLevel * 0.32)
-        : 0.55
-      readonly property real baseAlpha: root.edgeGlowIntensity * pulseBoost
-
-      opacity: glowOverlay.shown ? 1 : 0
-      Behavior on opacity {
-        NumberAnimation {
-          duration: Style.duration(glowOverlay.shown ? 180 : 120)
-          easing.type: Easing.OutCubic
-        }
-      }
-
-      // Soft outer aura ring
-      Rectangle {
-        anchors.fill: parent
-        anchors.margins: -8
-        radius: Style.cornerRadius + 8
-        color: "transparent"
-        border.width: 8
-        border.color: Util.alpha(Commons.Color.accent, 0.14 * glowFrame.baseAlpha)
-      }
-
-      // Mid-glow halo ring
-      Rectangle {
-        anchors.fill: parent
-        anchors.margins: -4
-        radius: Style.cornerRadius + 4
-        color: "transparent"
-        border.width: 4
-        border.color: Util.alpha(Commons.Color.accent, 0.30 * glowFrame.baseAlpha)
-      }
-
-      // Crisp inner accent rim hugging the active window edge
-      Rectangle {
-        anchors.fill: parent
-        radius: Style.cornerRadius
-        color: "transparent"
-        border.width: 2
-        border.color: Util.alpha(Commons.Color.accent, 0.88 * glowFrame.baseAlpha)
-      }
-    }
-  }
-
-  // ===================== OVERLAY 2: FLOATING RECORDING PILL =====================
+  // ===================== FLOATING RECORDING PILL =====================
   OverlayWindow {
     id: pillOverlay
     shown: root.overlayPill && root.isActive

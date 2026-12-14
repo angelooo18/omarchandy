@@ -174,7 +174,7 @@ private slots:
 
         backend.setSelectedLanguage("es");
         backend.addCustomWord("Omarchandy");
-        backend.setEdgeGlow(false);
+        backend.selectComputeTarget("gpu", "[\"vulkan\",\"id\",\"0000:01:00.0\"]");
         backend.setOverlayPosition("top");
         backend.setPasteMode("clipboard");
 
@@ -182,16 +182,90 @@ private slots:
         Backend reloaded(handyDir.path(), cfgDir.path(), runDir.path(), defDir.path(), false);
         QCOMPARE(reloaded.selectedLanguage(), QString("es"));
         QCOMPARE(reloaded.customWords(), QStringList({"Omarchy", "Omarchandy"}));
-        QVERIFY(!reloaded.edgeGlow());
+        QCOMPARE(reloaded.computeAccelerator(), QString("gpu"));
+        QCOMPARE(reloaded.computeDevice(), QString("[\"vulkan\",\"id\",\"0000:01:00.0\"]"));
         QCOMPARE(reloaded.overlayPosition(), QString("top"));
         QCOMPARE(reloaded.pasteMode(), QString("clipboard"));
 
-        // Verify Handy headless invariants were preserved in settings_store.json.
+        // Verify Handy headless invariants and GPU device key were persisted.
         const QJsonObject root = readCatalog(handyDir.filePath("settings_store.json"));
         const QJsonObject s = root.value("settings").toObject();
         QCOMPARE(s.value("overlay_style").toString(), QString("none"));
         QCOMPARE(s.value("show_tray_icon").toBool(true), false);
         QCOMPARE(s.value("paste_method").toString(), QString("external_script"));
+        QCOMPARE(s.value("transcribe_accelerator").toString(), QString("gpu"));
+        QCOMPARE(s.value("transcribe_gpu_device").toString(), QString("[\"vulkan\",\"id\",\"0000:01:00.0\"]"));
+    }
+
+    void recommendationsAdaptToLanguageAndHardware() {
+        QTemporaryDir handyDir, cfgDir, runDir, defDir;
+        Backend backend(handyDir.path(), cfgDir.path(), runDir.path(), defDir.path(), false);
+
+        QVariantMap gpu;
+        gpu["index"] = 0;
+        gpu["kind"] = "vulkan";
+        gpu["name"] = "Discrete Vulkan GPU";
+        gpu["vram"] = "8192MB";
+        gpu["key"] = "[\"vulkan\",\"id\",\"0000:01:00.0\"]";
+        backend.setComputeDevicesForTest({gpu});
+
+        QVariantMap enOnly;
+        enOnly["id"] = "parakeet-en";
+        enOnly["name"] = "Parakeet EN";
+        enOnly["filename"] = "parakeet-en.gguf";
+        enOnly["sizeMb"] = 697;
+        enOnly["accuracy"] = 0.77;
+        enOnly["speed"] = 0.96;
+        enOnly["languages"] = QStringList{"en"};
+        enOnly["supportsSpanish"] = false;
+
+        QVariantMap esHeavy;
+        esHeavy["id"] = "cohere-2";
+        esHeavy["name"] = "Cohere 2";
+        esHeavy["filename"] = "cohere-2.gguf";
+        esHeavy["sizeMb"] = 2243;
+        esHeavy["accuracy"] = 0.80;
+        esHeavy["speed"] = 0.69;
+        esHeavy["languages"] = QStringList{"en", "es", "fr", "de"};
+        esHeavy["supportsSpanish"] = true;
+
+        QVariantMap esFast;
+        esFast["id"] = "canary-flash";
+        esFast["name"] = "Canary Flash";
+        esFast["filename"] = "canary-flash.gguf";
+        esFast["sizeMb"] = 208;
+        esFast["accuracy"] = 0.67;
+        esFast["speed"] = 0.98;
+        esFast["languages"] = QStringList{"en", "es", "fr", "de"};
+        esFast["supportsSpanish"] = true;
+
+        backend.setModelsForTest({enOnly, esHeavy, esFast});
+        backend.setSelectedLanguage("es");
+
+        // On GPU + Spanish: English-only model is excluded; high-accuracy Cohere 2 fits GPU.
+        QCOMPARE(backend.activeHardwareKind(), QString("gpu_high"));
+        bool enRecommended = false;
+        bool heavyRecommended = false;
+        for (const QVariant &v : backend.models()) {
+            const QVariantMap m = v.toMap();
+            if (m["id"] == "parakeet-en") enRecommended = m["recommendedForUser"].toBool();
+            if (m["id"] == "cohere-2") heavyRecommended = m["recommendedForUser"].toBool();
+        }
+        QVERIFY(!enRecommended);
+        QVERIFY(heavyRecommended);
+
+        // Switching to CPU drops heavy 2.2 GB model and promotes fast 208 MB model.
+        backend.selectComputeTarget("cpu", "");
+        QCOMPARE(backend.activeHardwareKind(), QString("cpu"));
+        bool heavyOnCpu = false;
+        QString fastBadge;
+        for (const QVariant &v : backend.models()) {
+            const QVariantMap m = v.toMap();
+            if (m["id"] == "cohere-2") heavyOnCpu = m["recommendedForUser"].toBool();
+            if (m["id"] == "canary-flash") fastBadge = m["recommendBadge"].toString();
+        }
+        QVERIFY(!heavyOnCpu);
+        QCOMPARE(fastBadge, QString("best"));
     }
 
     void backendReadsAndDeletesHistoryFromSqlite() {

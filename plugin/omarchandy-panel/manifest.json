@@ -5,7 +5,7 @@
   "version": "1.0.0",
   "author": "Omarchandy",
   "license": "MIT",
-  "description": "Local voice dictation indicator, recording pill, and edge glow powered by Handy",
+  "description": "Local voice dictation status and floating recording pill powered by Handy",
   "kinds": ["service", "bar-widget"],
   "keepLoaded": true,
   "entryPoints": {

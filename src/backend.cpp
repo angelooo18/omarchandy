@@ -12,17 +12,20 @@
 #include <QNetworkRequest>
 #include <QRegularExpression>
 #include <QSaveFile>
+#include <QSet>
 #include <QSqlDatabase>
 #include <QSqlError>
 #include <QSqlQuery>
 #include <QStandardPaths>
 #include <QUrl>
 #include <QUuid>
+#include <algorithm>
 
 namespace {
 
 QString defaultHandyDataDir() {
-    return QDir::homePath() + "/.local/share/com.pais.handy";
+    const QString xdg = qEnvironmentVariable("XDG_DATA_HOME");
+    return (xdg.isEmpty() ? QDir::homePath() + "/.local/share" : xdg) + "/com.pais.handy";
 }
 
 QString defaultConfigDir() {
@@ -58,6 +61,53 @@ bool writeJsonAtomically(const QString &path, const QJsonObject &obj) {
     return file.commit();
 }
 
+QSet<QString> tokenizeName(const QString &text) {
+    static const QRegularExpression re("[A-Za-z0-9]+");
+    QSet<QString> tokens;
+    for (auto it = re.globalMatch(text.toLower()); it.hasNext();) {
+        const QString tok = it.next().captured();
+        if (tok.size() >= 2)
+            tokens.insert(tok);
+    }
+    return tokens;
+}
+
+QString buildHandyDeviceKey(const QString &kind, const QString &pciBusId, const QString &fallbackName) {
+    QJsonArray arr;
+    arr.append(kind.toLower());
+    if (!pciBusId.isEmpty()) {
+        arr.append("id");
+        arr.append(pciBusId);
+    } else {
+        arr.append("name");
+        arr.append(fallbackName);
+    }
+    return QString::fromUtf8(QJsonDocument(arr).toJson(QJsonDocument::Compact));
+}
+
+int parseVramMb(const QString &vramText) {
+    static const QRegularExpression re("(\\d+)");
+    const auto m = re.match(vramText);
+    return m.hasMatch() ? m.captured(1).toInt() : 0;
+}
+
+bool isIntegratedGpuName(const QString &name) {
+    const QString lower = name.toLower();
+    return lower.contains("intel") && (lower.contains("hd graphics") || lower.contains("uhd") || lower.contains("iris"));
+}
+
+bool modelSupportsLanguage(const QStringList &langs, const QString &targetLang) {
+    if (targetLang.isEmpty() || targetLang == "auto")
+        return langs.size() >= 4;
+    const QString base = targetLang.section('-', 0, 0).toLower();
+    for (const QString &l : langs) {
+        const QString lower = l.toLower();
+        if (lower == targetLang.toLower() || lower == base || lower.startsWith(base + "-"))
+            return true;
+    }
+    return false;
+}
+
 } // namespace
 
 Backend::Backend(const QString &handyDataDir,
@@ -73,7 +123,7 @@ Backend::Backend(const QString &handyDataDir,
       m_omarchyDefaultsDir(omarchyDefaultsDir.isEmpty() ? defaultOmarchyDefaultsDir() : omarchyDefaultsDir),
       m_liveSystem(liveSystem) {
     m_restartDebounce.setSingleShot(true);
-    m_restartDebounce.setInterval(750);
+    m_restartDebounce.setInterval(650);
     connect(&m_restartDebounce, &QTimer::timeout, this, [this] {
         if (m_liveSystem && m_daemonRunning && m_recordingState == "idle")
             restartDaemon();
@@ -87,6 +137,7 @@ Backend::Backend(const QString &handyDataDir,
     loadUiConfig();
     loadRuntimeState();
     checkOmarchyDefault();
+    rebuildComputeTargets();
     refreshHistory();
     setupWatchers();
 
@@ -95,6 +146,13 @@ Backend::Backend(const QString &handyDataDir,
 }
 
 Backend::~Backend() {
+    // Ensure any recently changed Handy setting is applied even if the user
+    // closed the window before the debounce timer elapsed.
+    if (m_restartDebounce.isActive()) {
+        m_restartDebounce.stop();
+        if (m_liveSystem && m_daemonRunning && m_recordingState == "idle")
+            QProcess::startDetached("systemctl", {"--user", "restart", "omarchandy-handy.service"});
+    }
     stopAudio();
     if (m_downloadReply) {
         m_downloadReply->abort();
@@ -191,6 +249,9 @@ void Backend::loadHandySettings() {
     m_selectedMicrophone = s.value("selected_microphone").isNull() ? QString() : s.value("selected_microphone").toString();
     m_computeAccelerator = s.value("transcribe_accelerator").toString("auto");
     m_computeDevice = s.value("transcribe_gpu_device").isNull() ? QString() : s.value("transcribe_gpu_device").toString();
+    // Handy v0.10.3 retires generic "gpu" without a specific device key.
+    if (m_computeAccelerator == "gpu" && m_computeDevice.isEmpty())
+        m_computeAccelerator = "auto";
     m_modelUnloadTimeout = s.value("model_unload_timeout").toString("min15");
     m_alwaysOnMicrophone = s.value("always_on_microphone").toBool(true);
     m_audioFeedback = s.value("audio_feedback").toBool(true);
@@ -226,12 +287,20 @@ bool Backend::saveHandySettings() {
     s["paste_method"] = "external_script";
     s["external_script_path"] = QDir::homePath() + "/.local/bin/omarchandy-paste";
 
+    // Handy normalizes ("gpu", null) back to "auto" on startup; only write "gpu"
+    // alongside an explicit persistent device key.
+    const QString effectiveAccel = (m_computeAccelerator == "gpu" && m_computeDevice.isEmpty())
+                                       ? QString("auto")
+                                       : m_computeAccelerator;
+
     s["selected_model"] = m_selectedModel;
     s["selected_language"] = m_selectedLanguage;
     s["translate_to_english"] = m_translateToEnglish;
     s["selected_microphone"] = m_selectedMicrophone.isEmpty() ? QJsonValue(QJsonValue::Null) : QJsonValue(m_selectedMicrophone);
-    s["transcribe_accelerator"] = m_computeAccelerator;
-    s["transcribe_gpu_device"] = m_computeDevice.isEmpty() ? QJsonValue(QJsonValue::Null) : QJsonValue(m_computeDevice);
+    s["transcribe_accelerator"] = effectiveAccel;
+    s["transcribe_gpu_device"] = (effectiveAccel == "gpu" && !m_computeDevice.isEmpty())
+                                     ? QJsonValue(m_computeDevice)
+                                     : QJsonValue(QJsonValue::Null);
     s["model_unload_timeout"] = m_modelUnloadTimeout;
     s["always_on_microphone"] = m_alwaysOnMicrophone;
     s["audio_feedback"] = m_audioFeedback;
@@ -259,8 +328,6 @@ void Backend::loadUiConfig() {
     const QJsonObject obj = QJsonDocument::fromJson(file.readAll()).object();
     m_overlayPill = obj.value("overlayPill").toBool(true);
     m_overlayPosition = obj.value("overlayPosition").toString("bottom");
-    m_edgeGlow = obj.value("edgeGlow").toBool(true);
-    m_edgeGlowIntensity = obj.value("edgeGlowIntensity").toDouble(0.85);
     m_escapeToCancel = obj.value("escapeToCancel").toBool(true);
     m_pasteMode = obj.value("pasteMode").toString("universal");
 
@@ -271,8 +338,6 @@ bool Backend::saveUiConfig() {
     QJsonObject obj;
     obj["overlayPill"] = m_overlayPill;
     obj["overlayPosition"] = m_overlayPosition;
-    obj["edgeGlow"] = m_edgeGlow;
-    obj["edgeGlowIntensity"] = m_edgeGlowIntensity;
     obj["escapeToCancel"] = m_escapeToCancel;
     obj["pasteMode"] = m_pasteMode;
     obj["autoStartDaemon"] = true;
@@ -382,13 +447,208 @@ bool Backend::isModelFilePresent(const QString &filename) const {
     return false;
 }
 
+void Backend::rebuildComputeTargets() {
+    QVariantList opts;
+
+    QVariantMap autoOpt;
+    autoOpt["accelerator"] = "auto";
+    autoOpt["gpuDevice"] = "";
+    autoOpt["kind"] = "auto";
+    autoOpt["label"] = "";
+    opts << autoOpt;
+
+    for (const QVariant &v : m_computeDevices) {
+        const QVariantMap d = v.toMap();
+        if (d.value("kind").toString().toLower() == "cpu")
+            continue;
+        const QString key = d.value("key").toString();
+        if (key.isEmpty())
+            continue;
+        QVariantMap gpuOpt;
+        gpuOpt["accelerator"] = "gpu";
+        gpuOpt["gpuDevice"] = key;
+        gpuOpt["kind"] = "gpu";
+        gpuOpt["label"] = d.value("name").toString();
+        opts << gpuOpt;
+    }
+
+    QVariantMap cpuOpt;
+    cpuOpt["accelerator"] = "cpu";
+    cpuOpt["gpuDevice"] = "";
+    cpuOpt["kind"] = "cpu";
+    cpuOpt["label"] = "CPU";
+    opts << cpuOpt;
+
+    m_computeTargetOptions = opts;
+    emit computeDevicesChanged();
+    recomputeRecommendations();
+}
+
+void Backend::recomputeRecommendations() {
+    // 1. Determine the active hardware tier based on accelerator selection and detected devices.
+    QString hwKind = "cpu";
+    QString hwName = "CPU";
+    int hwVramMb = 0;
+
+    if (m_computeAccelerator != "cpu") {
+        QVariantMap chosenGpu;
+        for (const QVariant &v : m_computeDevices) {
+            const QVariantMap d = v.toMap();
+            if (d.value("kind").toString().toLower() == "cpu")
+                continue;
+            if (m_computeAccelerator == "gpu" && !m_computeDevice.isEmpty()) {
+                if (d.value("key").toString() == m_computeDevice) {
+                    chosenGpu = d;
+                    break;
+                }
+            } else if (chosenGpu.isEmpty()) {
+                chosenGpu = d;
+            }
+        }
+        if (!chosenGpu.isEmpty()) {
+            hwName = chosenGpu.value("name").toString();
+            hwVramMb = parseVramMb(chosenGpu.value("vram").toString());
+            if (!isIntegratedGpuName(hwName) && hwVramMb >= 4000)
+                hwKind = "gpu_high";
+            else
+                hwKind = "gpu_mid";
+        }
+    }
+
+    m_activeHardwareKind = hwKind;
+    m_activeHardwareName = hwName;
+
+    // 2. Score every model for the selected language and hardware tier.
+    struct Scored {
+        int idx = 0;
+        double score = 0.0;
+        double acc = 0.0;
+        double spd = 0.0;
+        int sizeMb = 0;
+        QString fit;
+    };
+    QVector<Scored> eligible;
+
+    for (int i = 0; i < m_models.size(); ++i) {
+        QVariantMap m = m_models[i].toMap();
+        const QStringList langs = m.value("languages").toStringList();
+        const int sizeMb = m.value("sizeMb").toInt();
+        const double acc = m.value("accuracy").toDouble();
+        const double spd = m.value("speed").toDouble();
+
+        // Hardware fit classification based on model footprint vs active compute tier.
+        QString fit = "good";
+        if (hwKind == "gpu_high") {
+            const int budget = qMax(3000, hwVramMb - 1500);
+            if (sizeMb <= 2800 && sizeMb <= budget)
+                fit = "great";
+            else if (sizeMb <= budget)
+                fit = "good";
+            else
+                fit = "heavy";
+        } else if (hwKind == "gpu_mid") {
+            if (sizeMb <= 850)
+                fit = "great";
+            else if (sizeMb <= 1600)
+                fit = "good";
+            else
+                fit = "heavy";
+        } else {
+            if (sizeMb <= 350 && spd >= 0.85)
+                fit = "great";
+            else if (sizeMb <= 850 && spd >= 0.50)
+                fit = "good";
+            else
+                fit = "heavy";
+        }
+
+        m["hardwareFit"] = fit;
+        m["recommendedForUser"] = false;
+        m["recommendBadge"] = "";
+        m["recommendRank"] = 9999;
+
+        const bool langMatch = modelSupportsLanguage(langs, m_selectedLanguage);
+        if (langMatch && acc >= 0.45 && fit != "heavy") {
+            // Balance accuracy vs speed according to hardware capability.
+            double score = (hwKind == "gpu_high")
+                               ? (0.64 * acc + 0.36 * spd)
+                               : (hwKind == "gpu_mid"
+                                      ? (0.50 * acc + 0.50 * spd)
+                                      : (0.34 * acc + 0.66 * spd));
+            if (fit == "great")
+                score += 0.08;
+            if (m.value("supportsStreaming").toBool())
+                score += 0.03;
+            eligible.push_back({i, score, acc, spd, sizeMb, fit});
+        }
+        m_models[i] = m;
+    }
+
+    std::sort(eligible.begin(), eligible.end(), [](const Scored &a, const Scored &b) {
+        return a.score > b.score;
+    });
+
+    int bestIdx = -1;
+    int accurateIdx = -1;
+    int fastIdx = -1;
+
+    if (!eligible.isEmpty()) {
+        bestIdx = eligible.first().idx;
+
+        double maxAcc = -1.0;
+        double maxSpd = -1.0;
+        for (const Scored &s : eligible) {
+            if (s.acc > maxAcc || (qFuzzyCompare(s.acc, maxAcc) && s.spd > (accurateIdx >= 0 ? m_models[accurateIdx].toMap().value("speed").toDouble() : -1.0))) {
+                maxAcc = s.acc;
+                accurateIdx = s.idx;
+            }
+            if (s.acc >= 0.58 && (s.spd > maxSpd || (qFuzzyCompare(s.spd, maxSpd) && s.sizeMb < (fastIdx >= 0 ? m_models[fastIdx].toMap().value("sizeMb").toInt() : 999999)))) {
+                maxSpd = s.spd;
+                fastIdx = s.idx;
+            }
+        }
+    }
+
+    const int maxRecommended = qMin(6, static_cast<int>(eligible.size()));
+    for (int r = 0; r < maxRecommended; ++r) {
+        const int idx = eligible[r].idx;
+        QVariantMap m = m_models[idx].toMap();
+        m["recommendedForUser"] = true;
+        m["recommendRank"] = r + 1;
+        if (idx == bestIdx)
+            m["recommendBadge"] = "best";
+        else if (idx == accurateIdx)
+            m["recommendBadge"] = "accurate";
+        else if (idx == fastIdx)
+            m["recommendBadge"] = "fast";
+        m_models[idx] = m;
+    }
+
+    // Ensure the top accurate & fast picks are always included in Recommended even if ranked > 6.
+    for (int specialIdx : {accurateIdx, fastIdx}) {
+        if (specialIdx < 0)
+            continue;
+        QVariantMap m = m_models[specialIdx].toMap();
+        if (!m.value("recommendedForUser").toBool()) {
+            m["recommendedForUser"] = true;
+            m["recommendRank"] = maxRecommended + 1;
+            if (specialIdx == accurateIdx && m.value("recommendBadge").toString().isEmpty())
+                m["recommendBadge"] = "accurate";
+            if (specialIdx == fastIdx && m.value("recommendBadge").toString().isEmpty())
+                m["recommendBadge"] = "fast";
+            m_models[specialIdx] = m;
+        }
+    }
+
+    emit modelsChanged();
+}
+
 void Backend::updateInstalledFlags() {
     int count = 0;
     for (QVariant &entry : m_models) {
         QVariantMap map = entry.toMap();
         const QString filename = map.value("filename").toString();
-        const bool present = map.value("isDownloaded").toBool() || isModelFilePresent(filename);
-        // Re-evaluate directly from disk if live or file exists in modelsDir.
+        const bool present = map.value("isDownloaded").toBool();
         const bool actual = isModelFilePresent(filename) || (!m_liveSystem && present);
         map["isDownloaded"] = actual;
         if (actual)
@@ -396,7 +656,7 @@ void Backend::updateInstalledFlags() {
         entry = map;
     }
     m_installedModelCount = count;
-    emit modelsChanged();
+    recomputeRecommendations();
 }
 
 void Backend::refreshModels() {
@@ -464,6 +724,9 @@ void Backend::refreshModels() {
                     }
                     m_models = parsed;
                     m_installedModelCount = installed;
+                    recomputeRecommendations();
+                    proc->deleteLater();
+                    return;
                 }
             }
         }
@@ -499,8 +762,71 @@ void Backend::refreshDevices() {
                     devices << d;
                 }
             }
-            m_computeDevices = devices;
-            emit computeDevicesChanged();
+
+            // Enrich Vulkan/GPU devices with their persistent PCI bus ID so Handy's
+            // DeviceSelector::Key (`["vulkan","id","0000:01:00.0"]`) matches reliably.
+            auto *pciProc = new QProcess(this);
+            connect(pciProc, &QProcess::finished, this, [this, pciProc, devices](int pciCode, QProcess::ExitStatus pciStatus) mutable {
+                struct PciGpu {
+                    QString busId;
+                    QSet<QString> tokens;
+                };
+                QVector<PciGpu> pciGpus;
+                if (pciStatus == QProcess::NormalExit && pciCode == 0) {
+                    const QString pciText = QString::fromUtf8(pciProc->readAllStandardOutput());
+                    static const QRegularExpression pciRe("^([0-9a-fA-F]{4}:[0-9a-fA-F]{2}:[0-9a-fA-F]{2}\\.[0-9a-fA-F])\\s+(.+)$");
+                    for (const QString &line : pciText.split('\n', Qt::SkipEmptyParts)) {
+                        const QString lower = line.toLower();
+                        if (!lower.contains("vga") && !lower.contains("3d") && !lower.contains("display"))
+                            continue;
+                        const auto m = pciRe.match(line);
+                        if (m.hasMatch())
+                            pciGpus.push_back({m.captured(1), tokenizeName(m.captured(2))});
+                    }
+                }
+
+                for (QVariant &v : devices) {
+                    QVariantMap d = v.toMap();
+                    const QString kind = d.value("kind").toString().toLower();
+                    const QString name = d.value("name").toString();
+                    if (kind != "cpu") {
+                        const QSet<QString> devTokens = tokenizeName(name);
+                        QString bestBus;
+                        int bestScore = 0;
+                        for (const PciGpu &pg : pciGpus) {
+                            int overlap = 0;
+                            for (const QString &t : devTokens) {
+                                if (pg.tokens.contains(t))
+                                    ++overlap;
+                            }
+                            if (overlap > bestScore) {
+                                bestScore = overlap;
+                                bestBus = pg.busId;
+                            }
+                        }
+                        d["pciBusId"] = bestBus;
+                        d["key"] = buildHandyDeviceKey(kind, bestBus, name);
+                    }
+                    v = d;
+                }
+
+                m_computeDevices = devices;
+                rebuildComputeTargets();
+                pciProc->deleteLater();
+            });
+            connect(pciProc, &QProcess::errorOccurred, this, [this, pciProc, devices]() mutable {
+                for (QVariant &v : devices) {
+                    QVariantMap d = v.toMap();
+                    const QString kind = d.value("kind").toString().toLower();
+                    if (kind != "cpu")
+                        d["key"] = buildHandyDeviceKey(kind, QString(), d.value("name").toString());
+                    v = d;
+                }
+                m_computeDevices = devices;
+                rebuildComputeTargets();
+                pciProc->deleteLater();
+            });
+            pciProc->start("lspci", {"-D"});
         }
         proc->deleteLater();
     });
@@ -804,6 +1130,7 @@ void Backend::setSelectedLanguage(const QString &lang) {
     m_selectedLanguage = lang;
     saveHandySettings();
     emit settingsChanged();
+    recomputeRecommendations();
     notifyShellConfigChanged();
     scheduleDaemonRestart();
 }
@@ -826,21 +1153,16 @@ void Backend::setSelectedMicrophone(const QString &mic) {
     scheduleDaemonRestart();
 }
 
-void Backend::setComputeAccelerator(const QString &accel) {
-    if (m_computeAccelerator == accel)
+void Backend::selectComputeTarget(const QString &accelerator, const QString &gpuDevice) {
+    const QString nextAccel = (accelerator == "gpu" && gpuDevice.isEmpty()) ? QString("auto") : accelerator;
+    const QString nextDev = (nextAccel == "gpu") ? gpuDevice : QString();
+    if (m_computeAccelerator == nextAccel && m_computeDevice == nextDev)
         return;
-    m_computeAccelerator = accel;
+    m_computeAccelerator = nextAccel;
+    m_computeDevice = nextDev;
     saveHandySettings();
     emit settingsChanged();
-    scheduleDaemonRestart();
-}
-
-void Backend::setComputeDevice(const QString &device) {
-    if (m_computeDevice == device)
-        return;
-    m_computeDevice = device;
-    saveHandySettings();
-    emit settingsChanged();
+    recomputeRecommendations();
     scheduleDaemonRestart();
 }
 
@@ -958,23 +1280,6 @@ void Backend::setOverlayPosition(const QString &position) {
     if (m_overlayPosition == position)
         return;
     m_overlayPosition = position;
-    saveUiConfig();
-    emit uiConfigChanged();
-}
-
-void Backend::setEdgeGlow(bool enabled) {
-    if (m_edgeGlow == enabled)
-        return;
-    m_edgeGlow = enabled;
-    saveUiConfig();
-    emit uiConfigChanged();
-}
-
-void Backend::setEdgeGlowIntensity(double intensity) {
-    const double clamped = qBound(0.2, intensity, 1.0);
-    if (qFuzzyCompare(m_edgeGlowIntensity + 1.0, clamped + 1.0))
-        return;
-    m_edgeGlowIntensity = clamped;
     saveUiConfig();
     emit uiConfigChanged();
 }
@@ -1112,6 +1417,11 @@ void Backend::setModelsForTest(const QVariantList &models) {
     updateInstalledFlags();
 }
 
+void Backend::setComputeDevicesForTest(const QVariantList &devices) {
+    m_computeDevices = devices;
+    rebuildComputeTargets();
+}
+
 void Backend::loadDemoData() {
     m_daemonRunning = true;
     m_recordingState = "idle";
@@ -1124,12 +1434,14 @@ void Backend::loadDemoData() {
     gpu["kind"] = "vulkan";
     gpu["name"] = "Vulkan GPU";
     gpu["vram"] = "8192MB";
+    gpu["key"] = "[\"vulkan\",\"id\",\"0000:01:00.0\"]";
     QVariantMap cpu;
     cpu["index"] = 1;
     cpu["kind"] = "cpu";
     cpu["name"] = "System CPU";
     cpu["vram"] = "16384MB";
     m_computeDevices = {gpu, cpu};
+    rebuildComputeTargets();
 
     QVariantMap m1;
     m1["id"] = "cohere-transcribe-2.0-nano";
@@ -1142,20 +1454,22 @@ void Backend::loadDemoData() {
     m1["accuracy"] = 0.76;
     m1["speed"] = 0.98;
     m1["supportsStreaming"] = false;
+    m1["languages"] = QStringList{"en", "es", "fr", "de", "pt", "it"};
     m1["supportsSpanish"] = true;
 
     QVariantMap m2;
-    m2["id"] = "parakeet-unified-en-0.6b";
-    m2["name"] = "Parakeet Unified English 0.6B";
-    m2["description"] = "Fast English dictation with streaming support";
-    m2["filename"] = "parakeet-unified-en-0.6b-Q8_0.gguf";
-    m2["sizeMb"] = 697;
+    m2["id"] = "cohere-transcribe-2.0";
+    m2["name"] = "Cohere Transcribe 2";
+    m2["description"] = "High-accuracy multilingual model for GPU hardware";
+    m2["filename"] = "cohere-transcribe-2.0-Q8_0.gguf";
+    m2["sizeMb"] = 2243;
     m2["isDownloaded"] = false;
-    m2["isRecommended"] = true;
-    m2["accuracy"] = 0.77;
-    m2["speed"] = 0.96;
-    m2["supportsStreaming"] = true;
-    m2["supportsSpanish"] = false;
+    m2["isRecommended"] = false;
+    m2["accuracy"] = 0.80;
+    m2["speed"] = 0.69;
+    m2["supportsStreaming"] = false;
+    m2["languages"] = QStringList{"en", "es", "fr", "de", "pt", "it"};
+    m2["supportsSpanish"] = true;
 
     QVariantMap m3;
     m3["id"] = "canary-180m-flash";
@@ -1168,16 +1482,16 @@ void Backend::loadDemoData() {
     m3["accuracy"] = 0.67;
     m3["speed"] = 0.98;
     m3["supportsStreaming"] = false;
+    m3["languages"] = QStringList{"en", "es", "de", "fr"};
     m3["supportsSpanish"] = true;
 
     m_models = {m1, m2, m3};
     m_selectedModel = "cohere-transcribe-2.0-nano";
     m_installedModelCount = 1;
+    recomputeRecommendations();
 
     emit daemonChanged();
     emit stateChanged();
     emit omarchyDefaultChanged();
-    emit computeDevicesChanged();
     emit settingsChanged();
-    emit modelsChanged();
 }

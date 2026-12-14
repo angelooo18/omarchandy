@@ -35,6 +35,7 @@ class Backend : public QObject {
     Q_PROPERTY(QString computeAccelerator READ computeAccelerator NOTIFY settingsChanged)
     Q_PROPERTY(QString computeDevice READ computeDevice NOTIFY settingsChanged)
     Q_PROPERTY(QVariantList computeDevices READ computeDevices NOTIFY computeDevicesChanged)
+    Q_PROPERTY(QVariantList computeTargetOptions READ computeTargetOptions NOTIFY computeDevicesChanged)
     Q_PROPERTY(QString modelUnloadTimeout READ modelUnloadTimeout NOTIFY settingsChanged)
     Q_PROPERTY(bool alwaysOnMicrophone READ alwaysOnMicrophone NOTIFY settingsChanged)
     Q_PROPERTY(bool audioFeedback READ audioFeedback NOTIFY settingsChanged)
@@ -49,15 +50,15 @@ class Backend : public QObject {
     // Omarchandy UI & overlay settings
     Q_PROPERTY(bool overlayPill READ overlayPill NOTIFY uiConfigChanged)
     Q_PROPERTY(QString overlayPosition READ overlayPosition NOTIFY uiConfigChanged)
-    Q_PROPERTY(bool edgeGlow READ edgeGlow NOTIFY uiConfigChanged)
-    Q_PROPERTY(double edgeGlowIntensity READ edgeGlowIntensity NOTIFY uiConfigChanged)
     Q_PROPERTY(bool escapeToCancel READ escapeToCancel NOTIFY uiConfigChanged)
     Q_PROPERTY(QString pasteMode READ pasteMode NOTIFY uiConfigChanged)
 
-    // Models & download state
+    // Models, smart recommendations & download state
     Q_PROPERTY(QVariantList models READ models NOTIFY modelsChanged)
     Q_PROPERTY(bool modelsLoading READ modelsLoading NOTIFY modelsChanged)
     Q_PROPERTY(int installedModelCount READ installedModelCount NOTIFY modelsChanged)
+    Q_PROPERTY(QString activeHardwareKind READ activeHardwareKind NOTIFY modelsChanged)
+    Q_PROPERTY(QString activeHardwareName READ activeHardwareName NOTIFY modelsChanged)
     Q_PROPERTY(QString downloadingModelId READ downloadingModelId NOTIFY downloadChanged)
     Q_PROPERTY(double downloadProgress READ downloadProgress NOTIFY downloadChanged)
     Q_PROPERTY(QString downloadDetail READ downloadDetail NOTIFY downloadChanged)
@@ -93,6 +94,7 @@ public:
     QString computeAccelerator() const { return m_computeAccelerator; }
     QString computeDevice() const { return m_computeDevice; }
     QVariantList computeDevices() const { return m_computeDevices; }
+    QVariantList computeTargetOptions() const { return m_computeTargetOptions; }
     QString modelUnloadTimeout() const { return m_modelUnloadTimeout; }
     bool alwaysOnMicrophone() const { return m_alwaysOnMicrophone; }
     bool audioFeedback() const { return m_audioFeedback; }
@@ -106,14 +108,14 @@ public:
 
     bool overlayPill() const { return m_overlayPill; }
     QString overlayPosition() const { return m_overlayPosition; }
-    bool edgeGlow() const { return m_edgeGlow; }
-    double edgeGlowIntensity() const { return m_edgeGlowIntensity; }
     bool escapeToCancel() const { return m_escapeToCancel; }
     QString pasteMode() const { return m_pasteMode; }
 
     QVariantList models() const { return m_models; }
     bool modelsLoading() const { return m_modelsLoading; }
     int installedModelCount() const { return m_installedModelCount; }
+    QString activeHardwareKind() const { return m_activeHardwareKind; }
+    QString activeHardwareName() const { return m_activeHardwareName; }
     QString downloadingModelId() const { return m_downloadingModelId; }
     double downloadProgress() const { return m_downloadProgress; }
     QString downloadDetail() const { return m_downloadDetail; }
@@ -142,8 +144,7 @@ public:
     Q_INVOKABLE void setSelectedLanguage(const QString &lang);
     Q_INVOKABLE void setTranslateToEnglish(bool enabled);
     Q_INVOKABLE void setSelectedMicrophone(const QString &mic);
-    Q_INVOKABLE void setComputeAccelerator(const QString &accel);
-    Q_INVOKABLE void setComputeDevice(const QString &device);
+    Q_INVOKABLE void selectComputeTarget(const QString &accelerator, const QString &gpuDevice);
     Q_INVOKABLE void setModelUnloadTimeout(const QString &timeout);
     Q_INVOKABLE void setAlwaysOnMicrophone(bool enabled);
     Q_INVOKABLE void setAudioFeedback(bool enabled);
@@ -159,8 +160,6 @@ public:
 
     Q_INVOKABLE void setOverlayPill(bool enabled);
     Q_INVOKABLE void setOverlayPosition(const QString &position);
-    Q_INVOKABLE void setEdgeGlow(bool enabled);
-    Q_INVOKABLE void setEdgeGlowIntensity(double intensity);
     Q_INVOKABLE void setEscapeToCancel(bool enabled);
     Q_INVOKABLE void setPasteMode(const QString &mode);
 
@@ -174,6 +173,7 @@ public:
 
     // Exposed for deterministic testing and privacy-safe documentation captures.
     void setModelsForTest(const QVariantList &models);
+    void setComputeDevicesForTest(const QVariantList &devices);
     void loadDemoData();
 
 signals:
@@ -201,6 +201,8 @@ private:
     void setupWatchers();
     void scheduleDaemonRestart();
     void notifyShellConfigChanged();
+    void rebuildComputeTargets();
+    void recomputeRecommendations();
     void updateInstalledFlags();
     void showBanner(const QString &message);
     bool isModelFilePresent(const QString &filename) const;
@@ -233,6 +235,7 @@ private:
     QString m_computeAccelerator = "auto";
     QString m_computeDevice;
     QVariantList m_computeDevices;
+    QVariantList m_computeTargetOptions;
     QString m_modelUnloadTimeout = "min15";
     bool m_alwaysOnMicrophone = true;
     bool m_audioFeedback = true;
@@ -246,14 +249,14 @@ private:
 
     bool m_overlayPill = true;
     QString m_overlayPosition = "bottom";
-    bool m_edgeGlow = true;
-    double m_edgeGlowIntensity = 0.85;
     bool m_escapeToCancel = true;
     QString m_pasteMode = "universal";
 
     QVariantList m_models;
     bool m_modelsLoading = false;
     int m_installedModelCount = 0;
+    QString m_activeHardwareKind = "cpu";
+    QString m_activeHardwareName = "CPU";
 
     QNetworkAccessManager m_network;
     QNetworkReply *m_downloadReply = nullptr;

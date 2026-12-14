@@ -9,7 +9,7 @@ import tempfile
 from pathlib import Path
 
 CONFIG_PATH = Path(os.environ.get("XDG_CONFIG_HOME", Path.home() / ".config")) / "omarchandy" / "config.json"
-HANDY_SETTINGS = Path(os.environ.get("XDG_DATA_HOME", Path.home() / ".local" / "share")) / "com.pais.handy" / "settings_store.json"
+HANDY_SETTINGS = Path(os.environ.get("XDG_DATA_HOME", Path.home() / ".local/share")) / "com.pais.handy" / "settings_store.json"
 
 
 def atomic_write(path: Path, data: dict) -> None:
@@ -32,7 +32,7 @@ def main() -> None:
 
     key, val = sys.argv[1], sys.argv[2]
 
-    if key in ("overlayPill", "edgeGlow"):
+    if key == "overlayPill":
         cfg = {}
         if CONFIG_PATH.is_file():
             try:

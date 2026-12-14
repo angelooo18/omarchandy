@@ -23,7 +23,6 @@ BarWidget {
   readonly property string activeModel: svc ? svc.activeModelName : ""
   readonly property string selectedLanguage: svc ? svc.selectedLanguage : "auto"
   readonly property bool overlayPill: svc ? svc.overlayPill : true
-  readonly property bool edgeGlow: svc ? svc.edgeGlow : true
   readonly property string lastTranscript: svc ? svc.lastTranscript : ""
 
   property bool popupOpen: false
@@ -227,79 +226,32 @@ BarWidget {
         }
       }
 
-      // Indicator toggles (Pill & Edge Glow)
-      Column {
+      // Floating recording pill toggle
+      Rectangle {
         width: parent.width
-        spacing: Style.space(4)
+        height: Style.space(28)
+        radius: Style.cornerRadius > 0 ? Math.min(Style.cornerRadius, Style.space(5)) : 0
+        color: root.overlayPill
+          ? Util.alpha(Commons.Color.accent, 0.24)
+          : Util.alpha(Commons.Color.popups.text, 0.08)
+        border.width: root.overlayPill ? 1 : 0
+        border.color: Commons.Color.accent
 
         Text {
           textFormat: Text.PlainText
-          text: strings.t("popup.indicators")
-          color: Util.alpha(Commons.Color.popups.text, 0.65)
+          anchors.centerIn: parent
+          text: root.overlayPill ? strings.t("popup.pillOn") : strings.t("popup.pillOff")
+          color: Commons.Color.popups.text
           font.family: Style.font.family
           font.pixelSize: Style.font.caption
+          font.bold: root.overlayPill
         }
 
-        Row {
-          width: parent.width
-          spacing: Style.space(6)
-
-          Rectangle {
-            width: Math.floor((column.width - Style.space(6)) / 2)
-            height: Style.space(28)
-            radius: Style.cornerRadius > 0 ? Math.min(Style.cornerRadius, Style.space(5)) : 0
-            color: root.overlayPill
-              ? Util.alpha(Commons.Color.accent, 0.24)
-              : Util.alpha(Commons.Color.popups.text, 0.08)
-            border.width: root.overlayPill ? 1 : 0
-            border.color: Commons.Color.accent
-
-            Text {
-              textFormat: Text.PlainText
-              anchors.centerIn: parent
-              text: strings.t("popup.pill")
-              color: Commons.Color.popups.text
-              font.family: Style.font.family
-              font.pixelSize: Style.font.caption
-              font.bold: root.overlayPill
-            }
-
-            MouseArea {
-              anchors.fill: parent
-              cursorShape: Qt.PointingHandCursor
-              onClicked: {
-                if (root.bar) root.bar.run("omarchandy-set-pref overlayPill " + (root.overlayPill ? "false" : "true"))
-              }
-            }
-          }
-
-          Rectangle {
-            width: Math.floor((column.width - Style.space(6)) / 2)
-            height: Style.space(28)
-            radius: Style.cornerRadius > 0 ? Math.min(Style.cornerRadius, Style.space(5)) : 0
-            color: root.edgeGlow
-              ? Util.alpha(Commons.Color.accent, 0.24)
-              : Util.alpha(Commons.Color.popups.text, 0.08)
-            border.width: root.edgeGlow ? 1 : 0
-            border.color: Commons.Color.accent
-
-            Text {
-              textFormat: Text.PlainText
-              anchors.centerIn: parent
-              text: strings.t("popup.glow")
-              color: Commons.Color.popups.text
-              font.family: Style.font.family
-              font.pixelSize: Style.font.caption
-              font.bold: root.edgeGlow
-            }
-
-            MouseArea {
-              anchors.fill: parent
-              cursorShape: Qt.PointingHandCursor
-              onClicked: {
-                if (root.bar) root.bar.run("omarchandy-set-pref edgeGlow " + (root.edgeGlow ? "false" : "true"))
-              }
-            }
+        MouseArea {
+          anchors.fill: parent
+          cursorShape: Qt.PointingHandCursor
+          onClicked: {
+            if (root.bar) root.bar.run("omarchandy-set-pref overlayPill " + (root.overlayPill ? "false" : "true"))
           }
         }
       }

@@ -53,7 +53,7 @@ ApplicationWindow {
         var out = []
         for (let i = 0; i < list.length; i++) {
             const m = list[i]
-            if (modelFilter === "recommended" && !m.isRecommended) continue
+            if (modelFilter === "recommended" && !m.recommendedForUser) continue
             if (modelFilter === "installed" && !m.isDownloaded) continue
             if (modelFilter === "spanish" && !m.supportsSpanish) continue
             if (q.length > 0) {
@@ -62,7 +62,27 @@ ApplicationWindow {
             }
             out.push(m)
         }
+        if (modelFilter === "recommended") {
+            out.sort(function(a, b) {
+                return (a.recommendRank || 9999) - (b.recommendRank || 9999)
+            })
+        }
         return out
+    }
+
+    function languageDisplayName(code) {
+        for (let i = 0; i < win.languageChoices.length; i++) {
+            if (win.languageChoices[i].code === code)
+                return win.languageChoices[i].label
+        }
+        return code
+    }
+
+    function badgeLabel(badge) {
+        if (badge === "best") return qsTr("Best match")
+        if (badge === "accurate") return qsTr("Most accurate")
+        if (badge === "fast") return qsTr("Fastest")
+        return ""
     }
 
     function filteredHistory() {
@@ -634,50 +654,6 @@ ApplicationWindow {
                                             ColumnLayout {
                                                 Layout.fillWidth: true
                                                 spacing: 2
-                                                Label { text: qsTr("Active window edge glow") }
-                                                Label {
-                                                    text: qsTr("Highlights the target window border in your theme accent while dictating.")
-                                                    font.pixelSize: 12
-                                                    color: win.mutedColor
-                                                    wrapMode: Text.Wrap
-                                                    Layout.fillWidth: true
-                                                }
-                                            }
-                                            Switch {
-                                                objectName: "edgeGlowSwitch"
-                                                checked: backend.edgeGlow
-                                                onToggled: backend.setEdgeGlow(checked)
-                                            }
-                                        }
-
-                                        RowLayout {
-                                            Layout.fillWidth: true
-                                            enabled: backend.edgeGlow
-                                            Label {
-                                                text: qsTr("Glow intensity")
-                                                Layout.preferredWidth: 160
-                                            }
-                                            Slider {
-                                                Layout.fillWidth: true
-                                                from: 0.25
-                                                to: 1.0
-                                                stepSize: 0.05
-                                                value: backend.edgeGlowIntensity
-                                                onMoved: backend.setEdgeGlowIntensity(value)
-                                            }
-                                            Label {
-                                                text: Math.round(backend.edgeGlowIntensity * 100) + "%"
-                                                color: win.mutedColor
-                                                Layout.preferredWidth: 42
-                                                horizontalAlignment: Text.AlignRight
-                                            }
-                                        }
-
-                                        RowLayout {
-                                            Layout.fillWidth: true
-                                            ColumnLayout {
-                                                Layout.fillWidth: true
-                                                spacing: 2
                                                 Label { text: qsTr("Escape cancels recording") }
                                                 Label {
                                                     text: qsTr("Press Escape while dictating to discard without pasting.")
@@ -754,7 +730,8 @@ ApplicationWindow {
                                                 Layout.fillWidth: true
                                             }
                                             ComboBox {
-                                                Layout.preferredWidth: 240
+                                                implicitContentWidthPolicy: ComboBox.WidestText
+                                                Layout.minimumWidth: 270
                                                 Material.roundedScale: theme.radius
                                                 model: [
                                                     qsTr("Universal paste (terminals & apps)"),
@@ -871,13 +848,36 @@ ApplicationWindow {
                                 }
 
                                 ComboBox {
+                                    objectName: "computeTargetCombo"
                                     Material.roundedScale: theme.radius
                                     implicitContentWidthPolicy: ComboBox.WidestText
-                                    Layout.minimumWidth: 175
-                                    model: [qsTr("Accelerator: Auto"), qsTr("Accelerator: GPU"), qsTr("Accelerator: CPU")]
-                                    currentIndex: backend.computeAccelerator === "gpu" ? 1 : (backend.computeAccelerator === "cpu" ? 2 : 0)
+                                    Layout.minimumWidth: 190
+                                    Layout.maximumWidth: 305
+                                    model: {
+                                        const opts = backend.computeTargetOptions || []
+                                        const labels = []
+                                        for (let i = 0; i < opts.length; i++) {
+                                            const o = opts[i]
+                                            if (o.kind === "auto") labels.push(qsTr("Device: Auto"))
+                                            else if (o.kind === "cpu") labels.push(qsTr("Device: CPU"))
+                                            else labels.push(qsTr("GPU: %1").arg(o.label))
+                                        }
+                                        return labels.length > 0 ? labels : [qsTr("Device: Auto")]
+                                    }
+                                    currentIndex: {
+                                        const opts = backend.computeTargetOptions || []
+                                        for (let i = 0; i < opts.length; i++) {
+                                            const o = opts[i]
+                                            if (o.accelerator === backend.computeAccelerator
+                                                && (o.accelerator !== "gpu" || o.gpuDevice === backend.computeDevice))
+                                                return i
+                                        }
+                                        return 0
+                                    }
                                     onActivated: function(idx) {
-                                        backend.setComputeAccelerator(idx === 1 ? "gpu" : (idx === 2 ? "cpu" : "auto"))
+                                        const opts = backend.computeTargetOptions || []
+                                        if (idx >= 0 && idx < opts.length)
+                                            backend.selectComputeTarget(opts[idx].accelerator, opts[idx].gpuDevice)
                                     }
                                 }
 
@@ -986,6 +986,35 @@ ApplicationWindow {
                                 }
                             }
 
+                            // Language + hardware tailored recommendation strip.
+                            Rectangle {
+                                visible: win.modelFilter === "recommended"
+                                Layout.fillWidth: true
+                                implicitHeight: recInfoRow.implicitHeight + 14
+                                radius: Math.min(6, theme.radius)
+                                color: win.cardColor
+                                border.color: win.borderColor
+                                border.width: 1
+
+                                RowLayout {
+                                    id: recInfoRow
+                                    anchors.fill: parent
+                                    anchors.leftMargin: 12
+                                    anchors.rightMargin: 12
+                                    anchors.topMargin: 7
+                                    anchors.bottomMargin: 7
+                                    spacing: 10
+
+                                    Label {
+                                        text: qsTr("Ranked for %1 on %2").arg(win.languageDisplayName(backend.selectedLanguage)).arg(backend.activeHardwareName)
+                                        font.pixelSize: 12
+                                        color: win.mutedColor
+                                        wrapMode: Text.Wrap
+                                        Layout.fillWidth: true
+                                    }
+                                }
+                            }
+
                             // Model list.
                             Item {
                                 Layout.fillWidth: true
@@ -1056,6 +1085,25 @@ ApplicationWindow {
                                                             font.pixelSize: 11
                                                             font.bold: true
                                                             color: theme.accentForeground
+                                                        }
+                                                    }
+
+                                                    Rectangle {
+                                                        visible: (modelData.recommendBadge || "") !== ""
+                                                        implicitWidth: recBadgeLbl.implicitWidth + 12
+                                                        implicitHeight: 20
+                                                        radius: Math.min(4, theme.radius)
+                                                        color: Qt.rgba(theme.accent.r, theme.accent.g, theme.accent.b, 0.20)
+                                                        border.color: theme.accent
+                                                        border.width: 1
+
+                                                        Label {
+                                                            id: recBadgeLbl
+                                                            anchors.centerIn: parent
+                                                            text: win.badgeLabel(modelData.recommendBadge || "")
+                                                            font.pixelSize: 11
+                                                            font.weight: Font.DemiBold
+                                                            color: theme.foreground
                                                         }
                                                     }
 

@@ -42,7 +42,7 @@ install -m 0644 "$ROOT_DIR/systemd/omarchandy-handy.service" "$CONFIG_HOME/syste
 systemctl --user daemon-reload
 systemctl --user enable --now omarchandy-handy.service
 
-echo "==> Installing Omarchy shell plugin (bar widget, recording pill, edge glow)..."
+echo "==> Installing Omarchy shell plugin (bar widget and floating recording pill)..."
 install -d "$CONFIG_HOME/omarchy/plugins"
 rm -rf "$CONFIG_HOME/omarchy/plugins/omarchandy-panel"
 cp -r "$ROOT_DIR/plugin/omarchandy-panel" "$CONFIG_HOME/omarchy/plugins/omarchandy-panel"

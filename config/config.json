@@ -1,8 +1,6 @@
 {
   "overlayPill": true,
   "overlayPosition": "bottom",
-  "edgeGlow": true,
-  "edgeGlowIntensity": 0.85,
   "escapeToCancel": true,
   "autoStartDaemon": true,
   "pasteMode": "universal"
