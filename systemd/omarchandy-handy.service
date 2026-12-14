@@ -1,0 +1,14 @@
+[Unit]
+Description=Omarchandy Headless Handy Speech-to-Text Engine
+After=graphical-session.target pipewire.service pipewire-pulse.service
+PartOf=graphical-session.target
+
+[Service]
+Type=simple
+ExecStartPre=%h/.local/bin/omarchandy-prepare-handy
+ExecStart=/usr/bin/handy --start-hidden --no-tray
+Restart=on-failure
+RestartSec=2
+
+[Install]
+WantedBy=graphical-session.target

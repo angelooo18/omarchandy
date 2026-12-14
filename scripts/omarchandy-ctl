@@ -1,0 +1,235 @@
+#!/bin/bash
+set -euo pipefail
+
+# Omarchandy dictation controller: bridges Omarchy shortcuts (Right Alt hold,
+# Alt+Space toggle, Escape cancel) to the headless Handy daemon and the
+# Omarchandy Quickshell overlay/bar plugin.
+
+RUNTIME_DIR="${XDG_RUNTIME_DIR:-/tmp}/omarchandy"
+STATE_FILE="$RUNTIME_DIR/state.json"
+LOCK_FILE="$RUNTIME_DIR/control.lock"
+ESCAPE_FLAG="$RUNTIME_DIR/escape_armed"
+CONFIG_FILE="${XDG_CONFIG_HOME:-$HOME/.config}/omarchandy/config.json"
+HANDY_SETTINGS="${XDG_DATA_HOME:-$HOME/.local/share}/com.pais.handy/settings_store.json"
+HANDY_MODELS="${XDG_DATA_HOME:-$HOME/.local/share}/com.pais.handy/models"
+
+mkdir -p "$RUNTIME_DIR"
+
+read_state() {
+  if [[ -r "$STATE_FILE" ]]; then
+    jq -r '.state // "idle"' "$STATE_FILE" 2>/dev/null || echo "idle"
+  else
+    echo "idle"
+  fi
+}
+
+write_state() {
+  local new_state="$1"
+  local mode="${2:-}"
+  local err="${3:-}"
+  python3 - "$STATE_FILE" "$new_state" "$mode" "$err" <<'PY'
+import json, os, sys, tempfile, time
+state_path, new_state, mode, err = sys.argv[1:5]
+state = {}
+if os.path.isfile(state_path):
+    try:
+        with open(state_path, "r", encoding="utf-8") as f:
+            state = json.load(f)
+    except Exception:
+        state = {}
+state["state"] = new_state
+state["mode"] = mode
+state["error"] = err
+if new_state == "recording":
+    state["startedAt"] = int(time.time() * 1000)
+elif new_state == "idle":
+    state["startedAt"] = 0
+fd, tmp = tempfile.mkstemp(prefix=".state.", dir=os.path.dirname(state_path))
+with os.fdopen(fd, "w", encoding="utf-8") as f:
+    json.dump(state, f, ensure_ascii=False)
+os.replace(tmp, state_path)
+PY
+}
+
+arm_escape() {
+  local enabled="true"
+  if [[ -r "$CONFIG_FILE" ]]; then
+    enabled=$(jq -r 'if has("escapeToCancel") then .escapeToCancel else true end' "$CONFIG_FILE" 2>/dev/null || echo "true")
+  fi
+  if [[ "$enabled" == "true" ]]; then
+    touch "$ESCAPE_FLAG"
+    hyprctl keyword bind ", Escape, exec, omarchandy-ctl cancel" >/dev/null 2>&1 || true
+  fi
+}
+
+disarm_escape() {
+  if [[ -f "$ESCAPE_FLAG" ]]; then
+    rm -f "$ESCAPE_FLAG"
+    hyprctl keyword unbind ", Escape" >/dev/null 2>&1 || true
+  fi
+}
+
+notify_shell() {
+  local state="$1"
+  local mode="${2:-}"
+  local detail="${3:-}"
+  omarchy-shell -q omarchandy.panel setState "$state" "$mode" "$detail" >/dev/null 2>&1 || true
+}
+
+has_ready_model() {
+  local selected=""
+  if [[ -r "$HANDY_SETTINGS" ]]; then
+    selected=$(jq -r '.settings.selected_model // ""' "$HANDY_SETTINGS" 2>/dev/null || echo "")
+  fi
+  if [[ -n "$selected" ]]; then
+    # Check both direct filename and repo/filename forms in models dir or HF cache.
+    local fname="${selected##*/}"
+    if [[ -f "$HANDY_MODELS/$fname" ]] || [[ -d "$HANDY_MODELS/$fname" ]]; then
+      return 0
+    fi
+    if find "${HF_HOME:-$HOME/.cache/huggingface}/hub" -name "$fname" -print -quit 2>/dev/null | grep -q .; then
+      return 0
+    fi
+  fi
+  # Check if any model exists locally in Handy's models dir.
+  if find "$HANDY_MODELS" -maxdepth 1 -name '*.gguf' -print -quit 2>/dev/null | grep -q .; then
+    return 0
+  fi
+  return 1
+}
+
+ensure_daemon() {
+  if ! systemctl --user is-active --quiet omarchandy-handy.service; then
+    systemctl --user start omarchandy-handy.service
+    # Wait briefly for Handy's single-instance IPC socket to become ready.
+    local i
+    for ((i = 0; i < 25; i++)); do
+      if pgrep -x handy >/dev/null 2>&1; then
+        sleep 0.6
+        break
+      fi
+      sleep 0.15
+    done
+  fi
+}
+
+do_start() {
+  local mode="${1:-hold}"
+  local cur
+  cur=$(read_state)
+  if [[ "$cur" == "recording" ]]; then
+    return 0
+  fi
+  if [[ "$cur" == "transcribing" ]]; then
+    return 0
+  fi
+
+  if ! has_ready_model; then
+    omarchy-notification-send -g "󰍬" "Omarchandy" "Descarga un modelo local primero para empezar a dictar." -t 6000 >/dev/null 2>&1 || true
+    if command -v omarchandy >/dev/null 2>&1; then
+      nohup omarchandy --page models >/dev/null 2>&1 &
+    fi
+    return 1
+  fi
+
+  ensure_daemon
+  write_state "recording" "$mode" ""
+  arm_escape
+  notify_shell "recording" "$mode" ""
+  handy --toggle-transcription >/dev/null 2>&1 &
+}
+
+do_stop() {
+  local cur
+  cur=$(read_state)
+  if [[ "$cur" != "recording" ]]; then
+    disarm_escape
+    return 0
+  fi
+
+  disarm_escape
+  write_state "transcribing" "" ""
+  notify_shell "transcribing" "" ""
+  handy --toggle-transcription >/dev/null 2>&1 &
+
+  # Fallback watchdog in case silence/no-speech completes without triggering paste hook.
+  (
+    sleep 12
+    exec 8>"$LOCK_FILE"
+    if flock -n 8; then
+      if [[ "$(read_state)" == "transcribing" ]]; then
+        write_state "idle" "" ""
+        notify_shell "idle" "" ""
+      fi
+    fi
+  ) >/dev/null 2>&1 &
+}
+
+do_toggle() {
+  local cur
+  cur=$(read_state)
+  case "$cur" in
+    recording) do_stop ;;
+    idle|error) do_start "toggle" ;;
+    transcribing) ;;
+  esac
+}
+
+do_cancel() {
+  disarm_escape
+  write_state "idle" "" ""
+  notify_shell "idle" "" ""
+  if pgrep -x handy >/dev/null 2>&1; then
+    handy --cancel >/dev/null 2>&1 &
+  fi
+}
+
+do_reset() {
+  disarm_escape
+  write_state "idle" "" ""
+  notify_shell "idle" "" ""
+}
+
+do_restart_daemon() {
+  disarm_escape
+  write_state "idle" "" ""
+  notify_shell "idle" "" ""
+  systemctl --user restart omarchandy-handy.service
+}
+
+cmd="${1:-status}"
+
+if [[ "$cmd" == "status" ]]; then
+  if [[ -r "$STATE_FILE" ]]; then
+    cat "$STATE_FILE"
+  else
+    echo '{"state":"idle","mode":"","lastText":"","error":""}'
+  fi
+  exit 0
+fi
+
+if [[ "$cmd" == "copy-last" ]]; then
+  if [[ -r "$STATE_FILE" ]]; then
+    jq -rj '.lastText // ""' "$STATE_FILE" 2>/dev/null | wl-copy
+  fi
+  exit 0
+fi
+
+exec 9>"$LOCK_FILE"
+if ! flock -w 5 9; then
+  echo "Omarchandy is busy" >&2
+  exit 1
+fi
+
+case "$cmd" in
+  start) do_start "${2:-hold}" ;;
+  stop) do_stop ;;
+  toggle) do_toggle ;;
+  cancel) do_cancel ;;
+  reset) do_reset ;;
+  daemon-restart) do_restart_daemon ;;
+  *)
+    echo "Usage: omarchandy-ctl <start|stop|toggle|cancel|status|reset|daemon-restart>" >&2
+    exit 1
+    ;;
+esac

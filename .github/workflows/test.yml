@@ -1,0 +1,58 @@
+name: Test
+
+on:
+  pull_request:
+  push:
+    branches: [main, master]
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    name: Build and test
+    runs-on: ubuntu-latest
+    # The app targets Arch Linux / Omarchy Qt 6, so test inside Arch.
+    container: archlinux:latest
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - name: Install git for the checkout
+        run: pacman -Syu --noconfirm --needed git
+
+      - uses: actions/checkout@v4
+
+      - name: Install build and test dependencies
+        run: |
+          pacman -S --noconfirm --needed \
+            base-devel \
+            cmake \
+            dbus \
+            python \
+            qt6-base \
+            qt6-declarative \
+            qt6-svg \
+            qt6-wayland \
+            ttf-dejavu
+
+      - name: Check shell, Python, and plugin manifests
+        run: |
+          bash -n install.sh uninstall.sh scripts/omarchandy-ctl scripts/omarchandy-paste scripts/omarchy-dictation-omarchandy
+          python3 -m py_compile scripts/omarchandy-prepare-handy scripts/omarchandy-audio-levels scripts/omarchandy-set-pref
+          python3 -c 'import glob, json; [json.load(open(p)) for p in glob.glob("plugin/omarchandy-panel/**/*.json", recursive=True)]'
+
+      - name: Set up a user and a locale like a desktop's
+        run: |
+          useradd -m tester
+          groupadd other
+          usermod -aG other tester
+          chown -R tester .
+          sed -i 's/^#en_US.UTF-8/en_US.UTF-8/' /etc/locale.gen
+          locale-gen
+
+      - name: Build
+        run: su tester -c bin/build
+
+      - name: Test
+        run: su tester -c 'LANG=en_US.UTF-8 dbus-run-session -- bin/test -V'

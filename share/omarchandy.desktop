@@ -1,0 +1,11 @@
+[Desktop Entry]
+Type=Application
+Name=Omarchandy
+Comment=Local voice-to-text dictation powered by Handy
+Comment[es]=Dictado de voz a texto local impulsado por Handy
+Comment[da]=Lokal stemme-til-tekst-diktering drevet af Handy
+Exec=omarchandy
+Icon=omarchandy
+Categories=Utility;Audio;
+Keywords=dictation;voice;speech;whisper;handy;stt;
+StartupNotify=false

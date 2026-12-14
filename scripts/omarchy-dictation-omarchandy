@@ -1,0 +1,16 @@
+#!/bin/bash
+set -euo pipefail
+
+# Omarchy dictation adapter for Omarchandy.
+# Invoked automatically by `omarchy-dictation <start|stop|toggle>`.
+
+case "${1:-}" in
+  start) exec omarchandy-ctl start hold ;;
+  stop) exec omarchandy-ctl stop ;;
+  toggle) exec omarchandy-ctl toggle ;;
+  cancel) exec omarchandy-ctl cancel ;;
+  *)
+    echo "Usage: omarchy-dictation-omarchandy <start|stop|toggle|cancel>" >&2
+    exit 1
+    ;;
+esac

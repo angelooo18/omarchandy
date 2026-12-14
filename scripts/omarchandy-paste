@@ -1,0 +1,68 @@
+#!/bin/bash
+set -euo pipefail
+
+# External paste hook invoked by Handy when a transcription completes.
+# Receives the transcribed text in $1.
+
+text="${1:-}"
+runtime_dir="${XDG_RUNTIME_DIR:-/tmp}/omarchandy"
+state_file="$runtime_dir/state.json"
+config_file="${XDG_CONFIG_HOME:-$HOME/.config}/omarchandy/config.json"
+mkdir -p "$runtime_dir"
+
+# Disarm temporary Escape cancel binding if it was armed.
+if [[ -f "$runtime_dir/escape_armed" ]]; then
+  rm -f "$runtime_dir/escape_armed"
+  hyprctl keyword unbind ", Escape" >/dev/null 2>&1 || true
+fi
+
+# Update runtime state atomically to idle with the latest transcript.
+python3 - "$state_file" "$text" <<'PY'
+import json, os, sys, tempfile, time
+state_path, text = sys.argv[1], sys.argv[2]
+state = {}
+if os.path.isfile(state_path):
+    try:
+        with open(state_path, "r", encoding="utf-8") as f:
+            state = json.load(f)
+    except Exception:
+        state = {}
+state["state"] = "idle"
+state["mode"] = ""
+state["error"] = ""
+state["lastText"] = text
+state["lastCompletedAt"] = int(time.time())
+fd, tmp = tempfile.mkstemp(prefix=".state.", dir=os.path.dirname(state_path))
+with os.fdopen(fd, "w", encoding="utf-8") as f:
+    json.dump(state, f, ensure_ascii=False)
+os.replace(tmp, state_path)
+PY
+
+# Notify Omarchy shell plugin immediately so the pill & edge glow dismiss cleanly.
+omarchy-shell -q omarchandy.panel finish "$text" >/dev/null 2>&1 || true
+
+# Nothing to paste if text is empty/whitespace.
+if [[ -z "${text//[$' \t\r\n']/}" ]]; then
+  exit 0
+fi
+
+paste_mode="universal"
+if [[ -r "$config_file" ]]; then
+  paste_mode=$(jq -r '.pasteMode // "universal"' "$config_file" 2>/dev/null || echo "universal")
+fi
+
+case "$paste_mode" in
+  clipboard)
+    printf '%s' "$text" | wl-copy
+    ;;
+  type)
+    if command -v wtype >/dev/null 2>&1; then
+      wtype -- "$text"
+    else
+      omarchy-clipboard-paste-text --universal "$text"
+    fi
+    ;;
+  universal|*)
+    omarchy-clipboard-paste-text --universal "$text"
+    ;;
+esac

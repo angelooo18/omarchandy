@@ -1,0 +1,93 @@
+#!/usr/bin/env python3
+"""Stream live microphone RMS levels as compact JSON lines while recording.
+
+Started only while recording is active and terminated immediately when
+recording stops, so it uses zero CPU when idle.
+"""
+
+import array
+import json
+import math
+import signal
+import subprocess
+import sys
+
+signal.signal(signal.SIGPIPE, signal.SIG_DFL)
+
+
+def main() -> None:
+    cmd = [
+        "parec",
+        "--format=s16le",
+        "--channels=1",
+        "--rate=16000",
+        "--latency-msec=40",
+    ]
+    proc = subprocess.Popen(
+        cmd,
+        stdout=subprocess.PIPE,
+        stderr=subprocess.DEVNULL,
+    )
+    assert proc.stdout is not None
+
+    # 1280 bytes = 640 samples = 40ms @ 16kHz (~25 fps)
+    chunk_bytes = 1280
+    bars = [0.08] * 12
+    phase = 0.0
+    try:
+        while True:
+            raw = proc.stdout.read(chunk_bytes)
+            if not raw:
+                break
+            samples = array.array("h")
+            samples.frombytes(raw[: len(raw) - (len(raw) % 2)])
+            if not samples:
+                continue
+
+            # Compute overall RMS and split into 6 sub-windows for organic bar motion.
+            n = len(samples)
+            sq = sum(s * s for s in samples)
+            rms = math.sqrt(sq / n) / 32768.0
+            # Perceptual compression so quiet speech is still visibly lively.
+            level = min(1.0, math.pow(rms * 6.5, 0.58))
+
+            # Shape a symmetric 12-bar waveform (center tallest, gentle taper at edges)
+            # modulated by sub-window energy for fluid Superwhisper-like responsiveness.
+            phase += 0.42
+            step = max(1, n // 6)
+            sub_levels = []
+            for k in range(6):
+                seg = samples[k * step : (k + 1) * step]
+                if seg:
+                    sr = math.sqrt(sum(s * s for s in seg) / len(seg)) / 32768.0
+                    sub_levels.append(min(1.0, math.pow(sr * 7.0, 0.58)))
+                else:
+                    sub_levels.append(level)
+
+            new_bars = []
+            for i in range(12):
+                dist = abs(i - 5.5) / 5.5
+                envelope = 1.0 - 0.52 * (dist * dist)
+                sub = sub_levels[min(5, int(abs(i - 5.5)))]
+                wave = 0.82 + 0.18 * math.sin(phase + i * 0.85)
+                target = max(0.10, min(1.0, (0.55 * level + 0.45 * sub) * envelope * wave))
+                # Fast attack, smooth decay.
+                prev = bars[i]
+                smoothed = prev * 0.35 + target * 0.65 if target > prev else prev * 0.68 + target * 0.32
+                new_bars.append(round(smoothed, 3))
+
+            bars = new_bars
+            sys.stdout.write(json.dumps({"level": round(level, 3), "bars": bars}) + "\n")
+            sys.stdout.flush()
+    except (KeyboardInterrupt, BrokenPipeError):
+        pass
+    finally:
+        proc.terminate()
+        try:
+            proc.wait(timeout=1)
+        except Exception:
+            proc.kill()
+
+
+if __name__ == "__main__":
+    main()

@@ -1,0 +1,22 @@
+{
+  "schemaVersion": 1,
+  "id": "omarchandy.panel",
+  "name": "Omarchandy",
+  "version": "1.0.0",
+  "author": "Omarchandy",
+  "license": "MIT",
+  "description": "Local voice dictation indicator, recording pill, and edge glow powered by Handy",
+  "kinds": ["service", "bar-widget"],
+  "keepLoaded": true,
+  "entryPoints": {
+    "service": "Service.qml",
+    "barWidget": "BarWidget.qml"
+  },
+  "barWidget": {
+    "displayName": "Omarchandy",
+    "description": "Local voice dictation controls and status",
+    "category": "Tools",
+    "allowMultiple": false,
+    "defaultSection": "right"
+  }
+}

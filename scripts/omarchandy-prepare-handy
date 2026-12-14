@@ -1,0 +1,82 @@
+#!/usr/bin/env python3
+"""Ensure Handy's settings_store.json stays configured for headless Omarchandy use."""
+
+import json
+import os
+import tempfile
+from pathlib import Path
+
+HANDY_DIR = Path.home() / ".local" / "share" / "com.pais.handy"
+SETTINGS_PATH = HANDY_DIR / "settings_store.json"
+PASTE_SCRIPT = str(Path.home() / ".local" / "bin" / "omarchandy-paste")
+
+
+def main() -> None:
+    HANDY_DIR.mkdir(parents=True, exist_ok=True)
+    data = {}
+    if SETTINGS_PATH.is_file():
+        try:
+            data = json.loads(SETTINGS_PATH.read_text(encoding="utf-8"))
+        except Exception:
+            data = {}
+
+    settings = data.get("settings")
+    if not isinstance(settings, dict):
+        settings = {}
+
+    # Always keep Handy's native GUI, tray, and overlay suppressed.
+    settings["overlay_style"] = "none"
+    settings["show_tray_icon"] = False
+    settings["start_hidden"] = True
+    settings["onboarding_completed"] = True
+    settings["update_checks_enabled"] = False
+    settings["show_whats_new_on_update"] = False
+    settings["shortcut_activation"] = "toggle"
+    settings["paste_method"] = "external_script"
+    settings["external_script_path"] = PASTE_SCRIPT
+
+    # Sensible defaults for first-time initialization only.
+    settings.setdefault("always_on_microphone", True)
+    settings.setdefault("audio_feedback", True)
+    settings.setdefault("audio_feedback_volume", 0.65)
+    settings.setdefault("filler_word_removal_enabled", True)
+    settings.setdefault("history_limit", 50)
+    settings.setdefault("recording_retention_period", "preserve_limit")
+    settings.setdefault("selected_language", "auto")
+    settings.setdefault("transcribe_accelerator", "auto")
+    settings.setdefault("model_unload_timeout", "min15")
+    settings.setdefault("vad_enabled", True)
+    settings.setdefault("custom_words", ["Omarchy", "Omarchandy", "Hyprland"])
+
+    # Keep Handy's internal hotkeys out of Omarchy's way.
+    bindings = settings.get("bindings")
+    if isinstance(bindings, dict):
+        for key in ("transcribe", "transcribe_with_post_process", "cancel"):
+            entry = bindings.get(key)
+            if isinstance(entry, dict):
+                entry["current_binding"] = ""
+
+    # If no model is selected yet but a downloaded .gguf exists in models/, auto-select it.
+    if not settings.get("selected_model"):
+        models_dir = HANDY_DIR / "models"
+        if models_dir.is_dir():
+            ggufs = sorted(p for p in models_dir.glob("*.gguf") if p.is_file())
+            if ggufs:
+                settings["selected_model"] = ggufs[0].name
+
+    data["settings"] = settings
+
+    fd, tmp = tempfile.mkstemp(prefix=".settings_store.", dir=str(HANDY_DIR))
+    try:
+        with os.fdopen(fd, "w", encoding="utf-8") as fh:
+            json.dump(data, fh, indent=2, ensure_ascii=False)
+            fh.write("\n")
+        os.replace(tmp, SETTINGS_PATH)
+    except Exception:
+        if os.path.exists(tmp):
+            os.unlink(tmp)
+        raise
+
+
+if __name__ == "__main__":
+    main()
