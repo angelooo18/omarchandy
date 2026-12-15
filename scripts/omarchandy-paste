@@ -13,7 +13,9 @@ mkdir -p "$runtime_dir"
 # Disarm temporary Escape cancel binding if it was armed.
 if [[ -f "$runtime_dir/escape_armed" ]]; then
   rm -f "$runtime_dir/escape_armed"
-  hyprctl keyword unbind ", Escape" >/dev/null 2>&1 || true
+  if ! hyprctl eval 'hl.unbind("Escape")' >/dev/null 2>&1; then
+    hyprctl keyword unbind ", Escape" >/dev/null 2>&1 || true
+  fi
 fi
 
 # Update runtime state atomically to idle with the latest transcript.

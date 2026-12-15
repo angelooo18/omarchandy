@@ -117,7 +117,13 @@ Item {
     }
 
     function demo(nextState: string): string {
-      root.applyState(nextState, "toggle", "")
+      if (nextState === "loading") {
+        root.applyState("recording", "toggle", "")
+        root.modelLoading = true
+      } else {
+        root.modelLoading = false
+        root.applyState(nextState, "toggle", "")
+      }
       return "ok"
     }
 
@@ -258,27 +264,14 @@ Item {
     WlrLayershell.namespace: "omarchandy-overlay"
     mask: Region {}
 
-    BorderSurface {
-      id: pillCard
-      readonly property int padH: Style.space(16)
-      readonly property int padV: Style.space(10)
-
-      width: pillCard.borderLeft + padH + pillRow.implicitWidth + padH + pillCard.borderRight
-      height: pillCard.borderTop + padV + Math.max(Style.space(26), pillRow.implicitHeight) + padV + pillCard.borderBottom
+    Column {
+      id: pillStack
       anchors.horizontalCenter: parent.horizontalCenter
       anchors.bottom: root.overlayPosition === "bottom" ? parent.bottom : undefined
       anchors.top: root.overlayPosition === "top" ? parent.top : undefined
-      anchors.bottomMargin: root.overlayPosition === "bottom" ? Style.space(52) : 0
-      anchors.topMargin: root.overlayPosition === "top" ? Style.space(52) : 0
-
-      color: Util.alpha(Commons.Color.background, 0.96)
-      borderSpec: Border.surfaceSpec(
-        "popups",
-        "border",
-        root.isRecording ? Commons.Color.accent : Commons.Color.popups.border,
-        Math.max(1, Style.space(2))
-      )
-      radius: Style.cornerRadius > 0 ? Math.max(Style.cornerRadius, Math.round(height / 2)) : 0
+      anchors.bottomMargin: root.overlayPosition === "bottom" ? Style.space(44) : 0
+      anchors.topMargin: root.overlayPosition === "top" ? Style.space(44) : 0
+      spacing: Style.space(6)
 
       opacity: pillOverlay.shown ? 1 : 0
       scale: pillOverlay.shown ? 1 : 0.96
@@ -297,93 +290,139 @@ Item {
         }
       }
 
-      Row {
-        id: pillRow
-        anchors.centerIn: parent
-        spacing: Style.space(12)
+      BorderSurface {
+        id: pillCard
+        readonly property int padH: Style.space(16)
+        readonly property int padV: Style.space(10)
 
-        // Pulsing status dot
-        Item {
-          width: Style.space(12)
-          height: Style.space(24)
+        anchors.horizontalCenter: parent.horizontalCenter
+        width: pillCard.borderLeft + padH + pillRow.implicitWidth + padH + pillCard.borderRight
+        height: pillCard.borderTop + padV + Math.max(Style.space(26), pillRow.implicitHeight) + padV + pillCard.borderBottom
 
-          Rectangle {
-            anchors.centerIn: parent
-            width: Style.space(12)
-            height: Style.space(12)
-            radius: width / 2
-            color: Util.alpha(Commons.Color.accent, 0.28 + root.audioLevel * 0.45)
-            scale: 1.0 + root.audioLevel * 0.45
-          }
-          Rectangle {
-            anchors.centerIn: parent
-            width: Style.space(8)
-            height: Style.space(8)
-            radius: width / 2
-            color: Commons.Color.accent
-          }
-        }
+        color: Util.alpha(Commons.Color.background, 0.96)
+        borderSpec: Border.surfaceSpec(
+          "popups",
+          "border",
+          root.isRecording ? Commons.Color.accent : Commons.Color.popups.border,
+          Math.max(1, Style.space(2))
+        )
+        radius: Style.cornerRadius > 0 ? Math.max(Style.cornerRadius, Math.round(height / 2)) : 0
 
-        // 16-bar live multi-band vocal spectrum visualizer
         Row {
-          anchors.verticalCenter: parent.verticalCenter
-          spacing: Style.space(2.5)
-          height: Style.space(26)
+          id: pillRow
+          anchors.centerIn: parent
+          spacing: Style.space(12)
 
-          Repeater {
-            model: 16
-            delegate: Rectangle {
-              required property int index
-              readonly property real barVal: (root.bars && index < root.bars.length) ? Number(root.bars[index]) : 0.08
-              readonly property bool speaking: root.isRecording && barVal > 0.16
-              width: Math.max(2, Math.round(Style.space(3)))
-              height: Math.max(Style.space(4), Math.round(Style.space(26) * barVal))
+          // Pulsing status dot
+          Item {
+            width: Style.space(12)
+            height: Style.space(24)
+
+            Rectangle {
+              anchors.centerIn: parent
+              width: Style.space(12)
+              height: Style.space(12)
               radius: width / 2
-              anchors.verticalCenter: parent.verticalCenter
-              color: root.isRecording
-                ? (speaking
-                    ? Util.alpha(Commons.Color.accent, 0.65 + 0.35 * barVal)
-                    : Util.alpha(Commons.Color.popups.text, 0.34))
-                : Util.alpha(Commons.Color.popups.text, 0.35 + 0.50 * barVal)
+              color: Util.alpha(Commons.Color.accent, 0.28 + root.audioLevel * 0.45)
+              scale: 1.0 + root.audioLevel * 0.45
+            }
+            Rectangle {
+              anchors.centerIn: parent
+              width: Style.space(8)
+              height: Style.space(8)
+              radius: width / 2
+              color: Commons.Color.accent
+            }
+          }
 
-              Behavior on height {
-                NumberAnimation { duration: Style.duration(30); easing.type: Easing.OutQuad }
+          // 16-bar live multi-band vocal spectrum visualizer
+          Row {
+            anchors.verticalCenter: parent.verticalCenter
+            spacing: Style.space(2.5)
+            height: Style.space(26)
+
+            Repeater {
+              model: 16
+              delegate: Rectangle {
+                required property int index
+                readonly property real barVal: (root.bars && index < root.bars.length) ? Number(root.bars[index]) : 0.08
+                readonly property bool speaking: root.isRecording && barVal > 0.16
+                width: Math.max(2, Math.round(Style.space(3)))
+                height: Math.max(Style.space(4), Math.round(Style.space(26) * barVal))
+                radius: width / 2
+                anchors.verticalCenter: parent.verticalCenter
+                color: root.isRecording
+                  ? (speaking
+                      ? Util.alpha(Commons.Color.accent, 0.65 + 0.35 * barVal)
+                      : Util.alpha(Commons.Color.popups.text, 0.34))
+                  : Util.alpha(Commons.Color.popups.text, 0.35 + 0.50 * barVal)
+
+                Behavior on height {
+                  NumberAnimation { duration: Style.duration(30); easing.type: Easing.OutQuad }
+                }
               }
             }
           }
-        }
 
-        // Elapsed time, model-loading notice, or transcribing status
-        Text {
-          textFormat: Text.PlainText
-          anchors.verticalCenter: parent.verticalCenter
-          text: root.isRecording
-            ? (root.modelLoading ? root.tr("overlay.loading") : root.formatElapsed(root.elapsedSeconds))
-            : root.tr("overlay.transcribing")
-          color: Commons.Color.popups.text
-          font.family: Style.font.family
-          font.pixelSize: Style.font.body
-          font.bold: true
-        }
-
-        // Subtle Esc hint while recording
-        Rectangle {
-          visible: root.isRecording
-          anchors.verticalCenter: parent.verticalCenter
-          width: escLabel.implicitWidth + Style.space(10)
-          height: Style.space(20)
-          radius: Style.cornerRadius > 0 ? Math.min(Style.cornerRadius, Style.space(4)) : 0
-          color: Util.alpha(Commons.Color.popups.text, 0.10)
-
+          // Elapsed time while recording (stays fixed without jumping)
           Text {
-            id: escLabel
+            visible: root.isRecording
             textFormat: Text.PlainText
-            anchors.centerIn: parent
-            text: root.tr("overlay.escHint")
-            color: Util.alpha(Commons.Color.popups.text, 0.72)
+            anchors.verticalCenter: parent.verticalCenter
+            text: root.formatElapsed(root.elapsedSeconds)
+            color: Commons.Color.popups.text
             font.family: Style.font.family
-            font.pixelSize: Math.max(10, Style.font.caption)
+            font.pixelSize: Style.font.body
+            font.bold: true
           }
+
+          // Subtle Esc hint while recording
+          Rectangle {
+            visible: root.isRecording
+            anchors.verticalCenter: parent.verticalCenter
+            width: escLabel.implicitWidth + Style.space(10)
+            height: Style.space(20)
+            radius: Style.cornerRadius > 0 ? Math.min(Style.cornerRadius, Style.space(4)) : 0
+            color: Util.alpha(Commons.Color.popups.text, 0.10)
+
+            Text {
+              id: escLabel
+              textFormat: Text.PlainText
+              anchors.centerIn: parent
+              text: root.tr("overlay.escHint")
+              color: Util.alpha(Commons.Color.popups.text, 0.72)
+              font.family: Style.font.family
+              font.pixelSize: Math.max(10, Style.font.caption)
+            }
+          }
+        }
+      }
+
+      // Secondary status caption positioned cleanly BELOW the pill
+      // ("Loading model...", "Transcribing...", or any transient status message).
+      Rectangle {
+        id: statusCaption
+        readonly property string captionText: root.isRecording
+          ? (root.modelLoading ? root.tr("overlay.loading") : root.detailText)
+          : (root.isTranscribing ? root.tr("overlay.transcribing") : root.detailText)
+        visible: captionText !== ""
+        anchors.horizontalCenter: parent.horizontalCenter
+        width: captionLabel.implicitWidth + Style.space(16)
+        height: captionLabel.implicitHeight + Style.space(8)
+        radius: Style.cornerRadius > 0 ? Math.min(Style.cornerRadius, Math.round(height / 2)) : 0
+        color: Util.alpha(Commons.Color.background, 0.90)
+        border.width: 1
+        border.color: Util.alpha(Commons.Color.popups.border, 0.55)
+
+        Text {
+          id: captionLabel
+          textFormat: Text.PlainText
+          anchors.centerIn: parent
+          text: statusCaption.captionText
+          color: Util.alpha(Commons.Color.popups.text, 0.86)
+          font.family: Style.font.family
+          font.pixelSize: Math.max(11, Style.font.caption)
+          font.weight: Font.Medium
         }
       }
     }

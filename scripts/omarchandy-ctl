@@ -105,14 +105,21 @@ arm_escape() {
   fi
   if [[ "$enabled" == "true" ]]; then
     touch "$ESCAPE_FLAG"
-    hyprctl keyword bind ", Escape, exec, omarchandy-ctl cancel" >/dev/null 2>&1 || true
+    # Hyprland 0.57+ (Omarchy Lua config) registers runtime binds via `hyprctl eval`;
+    # `ignore_mods = true` ensures Escape cancels even while holding Right Alt (push-to-talk)
+    # and intercepts globally regardless of the focused application.
+    if ! hyprctl eval 'hl.unbind("Escape"); hl.bind("Escape", hl.dsp.exec_cmd("omarchandy-ctl cancel"), { ignore_mods = true })' >/dev/null 2>&1; then
+      hyprctl keyword bind ", Escape, exec, omarchandy-ctl cancel" >/dev/null 2>&1 || true
+    fi
   fi
 }
 
 disarm_escape() {
   if [[ -f "$ESCAPE_FLAG" ]]; then
     rm -f "$ESCAPE_FLAG"
-    hyprctl keyword unbind ", Escape" >/dev/null 2>&1 || true
+    if ! hyprctl eval 'hl.unbind("Escape")' >/dev/null 2>&1; then
+      hyprctl keyword unbind ", Escape" >/dev/null 2>&1 || true
+    fi
   fi
 }
 
