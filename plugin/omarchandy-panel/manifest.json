@@ -7,7 +7,6 @@
   "license": "MIT",
   "description": "Local voice dictation status and floating recording pill powered by Handy",
   "kinds": ["service", "bar-widget"],
-  "keepLoaded": true,
   "entryPoints": {
     "service": "Service.qml",
     "barWidget": "BarWidget.qml"

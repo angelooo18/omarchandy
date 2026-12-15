@@ -19,5 +19,8 @@
   "popup.startDictation": "Start diktering",
   "popup.stopDictation": "Stop diktering",
   "popup.cancel": "Annuller",
-  "popup.openSettings": "Åbn Omarchandy"
+  "popup.openSettings": "Åbn Omarchandy",
+  "tooltip.loading": "Omarchandy — Indlæser model...",
+  "status.loading": "Indlæser model",
+  "overlay.loading": "Indlæser model..."
 }

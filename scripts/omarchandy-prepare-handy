@@ -6,7 +6,8 @@ import os
 import tempfile
 from pathlib import Path
 
-HANDY_DIR = Path.home() / ".local" / "share" / "com.pais.handy"
+DATA_HOME = Path(os.environ.get("XDG_DATA_HOME", Path.home() / ".local" / "share"))
+HANDY_DIR = DATA_HOME / "com.pais.handy"
 SETTINGS_PATH = HANDY_DIR / "settings_store.json"
 PASTE_SCRIPT = str(Path.home() / ".local" / "bin" / "omarchandy-paste")
 
@@ -24,7 +25,9 @@ def main() -> None:
     if not isinstance(settings, dict):
         settings = {}
 
-    # Always keep Handy's native GUI, tray, and overlay suppressed.
+    # Always keep Handy's native GUI, tray, and overlay suppressed, and keep
+    # debug logging enabled so omarchandy.panel stays in sync with Handy's
+    # exact state transitions (recording / transcribing / idle / silence drop).
     settings["overlay_style"] = "none"
     settings["show_tray_icon"] = False
     settings["start_hidden"] = True
@@ -34,6 +37,7 @@ def main() -> None:
     settings["shortcut_activation"] = "toggle"
     settings["paste_method"] = "external_script"
     settings["external_script_path"] = PASTE_SCRIPT
+    settings["log_level"] = "debug"
 
     # Sensible defaults for first-time initialization only.
     settings.setdefault("always_on_microphone", True)

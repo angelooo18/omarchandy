@@ -19,5 +19,8 @@
   "popup.startDictation": "Iniciar dictado",
   "popup.stopDictation": "Detener dictado",
   "popup.cancel": "Cancelar",
-  "popup.openSettings": "Abrir Omarchandy"
+  "popup.openSettings": "Abrir Omarchandy",
+  "tooltip.loading": "Omarchandy — Cargando modelo...",
+  "status.loading": "Cargando modelo",
+  "overlay.loading": "Cargando modelo..."
 }

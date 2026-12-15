@@ -46,12 +46,11 @@ echo "==> Installing Omarchy shell plugin (bar widget and floating recording pil
 install -d "$CONFIG_HOME/omarchy/plugins"
 rm -rf "$CONFIG_HOME/omarchy/plugins/omarchandy-panel"
 cp -r "$ROOT_DIR/plugin/omarchandy-panel" "$CONFIG_HOME/omarchy/plugins/omarchandy-panel"
-if command -v omarchy-shell >/dev/null 2>&1; then
-  omarchy-shell -q shell rescanPlugins || true
-  sleep 1
-fi
 if command -v omarchy >/dev/null 2>&1; then
   omarchy bar put omarchandy.panel --section right || true
+  # Restart the Omarchy shell so Qt's QML component cache drops any previous
+  # version of Service.qml / BarWidget.qml immediately.
+  omarchy restart shell || true
 fi
 
 echo "==> Activating Omarchandy as Omarchy's default dictation backend..."

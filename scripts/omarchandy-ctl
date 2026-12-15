@@ -10,8 +10,10 @@ STATE_FILE="$RUNTIME_DIR/state.json"
 LOCK_FILE="$RUNTIME_DIR/control.lock"
 ESCAPE_FLAG="$RUNTIME_DIR/escape_armed"
 CONFIG_FILE="${XDG_CONFIG_HOME:-$HOME/.config}/omarchandy/config.json"
-HANDY_SETTINGS="${XDG_DATA_HOME:-$HOME/.local/share}/com.pais.handy/settings_store.json"
-HANDY_MODELS="${XDG_DATA_HOME:-$HOME/.local/share}/com.pais.handy/models"
+HANDY_DATA="${XDG_DATA_HOME:-$HOME/.local/share}/com.pais.handy"
+HANDY_SETTINGS="$HANDY_DATA/settings_store.json"
+HANDY_MODELS="$HANDY_DATA/models"
+HANDY_LOG="$HANDY_DATA/logs/handy.log"
 
 mkdir -p "$RUNTIME_DIR"
 
@@ -21,6 +23,51 @@ read_state() {
   else
     echo "idle"
   fi
+}
+
+# Read Handy's actual last authoritative engine state from handy.log.
+# Returns: recording | transcribing | idle | unknown
+handy_engine_state() {
+  if ! pgrep -x handy >/dev/null 2>&1; then
+    echo "idle"
+    return
+  fi
+  if [[ ! -r "$HANDY_LOG" ]]; then
+    echo "unknown"
+    return
+  fi
+  local line
+  line=$(grep "tray apply:" "$HANDY_LOG" 2>/dev/null | tail -n 1 || true)
+  if [[ "$line" == *"icon=resources/recording.png"* ]]; then
+    echo "recording"
+  elif [[ "$line" == *"icon=resources/transcribing.png"* ]]; then
+    echo "transcribing"
+  elif [[ "$line" == *"icon=resources/handy.png"* && "$line" == *"busy=false"* ]]; then
+    echo "idle"
+  else
+    echo "unknown"
+  fi
+}
+
+# Reconcile stale state.json with Handy's actual engine state so silence/VAD drops
+# or service restarts can never leave dictation locked out.
+reconcile_state() {
+  local cur engine
+  cur=$(read_state)
+  engine=$(handy_engine_state)
+  if [[ "$cur" != "idle" && "$engine" == "idle" ]]; then
+    disarm_escape
+    write_state "idle" "" ""
+    notify_shell "idle" "" ""
+    echo "idle"
+    return
+  fi
+  if [[ "$cur" == "idle" && "$engine" == "recording" ]]; then
+    write_state "recording" "toggle" ""
+    echo "recording"
+    return
+  fi
+  echo "$cur"
 }
 
 write_state() {
@@ -82,7 +129,6 @@ has_ready_model() {
     selected=$(jq -r '.settings.selected_model // ""' "$HANDY_SETTINGS" 2>/dev/null || echo "")
   fi
   if [[ -n "$selected" ]]; then
-    # Check both direct filename and repo/filename forms in models dir or HF cache.
     local fname="${selected##*/}"
     if [[ -f "$HANDY_MODELS/$fname" ]] || [[ -d "$HANDY_MODELS/$fname" ]]; then
       return 0
@@ -91,7 +137,6 @@ has_ready_model() {
       return 0
     fi
   fi
-  # Check if any model exists locally in Handy's models dir.
   if find "$HANDY_MODELS" -maxdepth 1 -name '*.gguf' -print -quit 2>/dev/null | grep -q .; then
     return 0
   fi
@@ -99,28 +144,40 @@ has_ready_model() {
 }
 
 ensure_daemon() {
-  if ! systemctl --user is-active --quiet omarchandy-handy.service; then
-    systemctl --user start omarchandy-handy.service
-    # Wait briefly for Handy's single-instance IPC socket to become ready.
-    local i
-    for ((i = 0; i < 25; i++)); do
-      if pgrep -x handy >/dev/null 2>&1; then
-        sleep 0.6
-        break
-      fi
-      sleep 0.15
-    done
+  if systemctl --user is-active --quiet omarchandy-handy.service && pgrep -x handy >/dev/null 2>&1; then
+    return 0
   fi
+
+  local before_lines=0
+  if [[ -r "$HANDY_LOG" ]]; then
+    before_lines=$(wc -l < "$HANDY_LOG" 2>/dev/null || echo 0)
+  fi
+
+  systemctl --user start omarchandy-handy.service
+
+  # Wait until Handy finishes initializing its single-instance IPC & shortcuts
+  # (up to 6s) so the first toggle never drops during cold start.
+  local i
+  for ((i = 0; i < 40; i++)); do
+    if [[ -r "$HANDY_LOG" ]] && tail -n +"$((before_lines + 1))" "$HANDY_LOG" 2>/dev/null | grep -q "Shortcuts initialized successfully"; then
+      sleep 0.15
+      return 0
+    fi
+    sleep 0.15
+  done
+}
+
+send_handy_toggle() {
+  # Run synchronously inside the flock so rapid press/release (push-to-talk)
+  # always delivers start strictly before stop.
+  timeout 4 handy --toggle-transcription >/dev/null 2>&1 || true
 }
 
 do_start() {
   local mode="${1:-hold}"
   local cur
-  cur=$(read_state)
-  if [[ "$cur" == "recording" ]]; then
-    return 0
-  fi
-  if [[ "$cur" == "transcribing" ]]; then
+  cur=$(reconcile_state)
+  if [[ "$cur" == "recording" || "$cur" == "transcribing" ]]; then
     return 0
   fi
 
@@ -136,12 +193,12 @@ do_start() {
   write_state "recording" "$mode" ""
   arm_escape
   notify_shell "recording" "$mode" ""
-  handy --toggle-transcription >/dev/null 2>&1 &
+  send_handy_toggle
 }
 
 do_stop() {
   local cur
-  cur=$(read_state)
+  cur=$(reconcile_state)
   if [[ "$cur" != "recording" ]]; then
     disarm_escape
     return 0
@@ -150,14 +207,15 @@ do_stop() {
   disarm_escape
   write_state "transcribing" "" ""
   notify_shell "transcribing" "" ""
-  handy --toggle-transcription >/dev/null 2>&1 &
+  send_handy_toggle
 
-  # Fallback watchdog in case silence/no-speech completes without triggering paste hook.
+  # Fallback watchdog in case Service.qml is not running and silence/no-speech
+  # finishes without invoking omarchandy-paste.
   (
-    sleep 12
+    sleep 4
     exec 8>"$LOCK_FILE"
     if flock -n 8; then
-      if [[ "$(read_state)" == "transcribing" ]]; then
+      if [[ "$(read_state)" == "transcribing" && "$(handy_engine_state)" == "idle" ]]; then
         write_state "idle" "" ""
         notify_shell "idle" "" ""
       fi
@@ -167,7 +225,7 @@ do_stop() {
 
 do_toggle() {
   local cur
-  cur=$(read_state)
+  cur=$(reconcile_state)
   case "$cur" in
     recording) do_stop ;;
     idle|error) do_start "toggle" ;;
@@ -180,7 +238,7 @@ do_cancel() {
   write_state "idle" "" ""
   notify_shell "idle" "" ""
   if pgrep -x handy >/dev/null 2>&1; then
-    handy --cancel >/dev/null 2>&1 &
+    timeout 3 handy --cancel >/dev/null 2>&1 || true
   fi
 }
 
@@ -229,7 +287,7 @@ case "$cmd" in
   reset) do_reset ;;
   daemon-restart) do_restart_daemon ;;
   *)
-    echo "Usage: omarchandy-ctl <start|stop|toggle|cancel|status|reset|daemon-restart>" >&2
+    echo "Usage: omarchandy-ctl <start|stop|toggle|cancel|status|reset|copy-last|daemon-restart>" >&2
     exit 1
     ;;
 esac

@@ -2,6 +2,7 @@ import QtQuick
 import qs.Commons
 import qs.Commons as Commons
 import qs.Ui
+import "I18nStrings.js" as Strings
 
 BarWidget {
   id: root
@@ -20,6 +21,7 @@ BarWidget {
     : (svc ? svc.dictationState : "idle")
   readonly property bool isRecording: currentState === "recording"
   readonly property bool isTranscribing: currentState === "transcribing"
+  readonly property bool isLoading: svc ? svc.modelLoading : false
   readonly property string activeModel: svc ? svc.activeModelName : ""
   readonly property string selectedLanguage: svc ? svc.selectedLanguage : "auto"
   readonly property bool overlayPill: svc ? svc.overlayPill : true
@@ -32,21 +34,22 @@ BarWidget {
     popupOpen = false
   }
 
+  function tr(key) {
+    return Strings.t(Commons.I18n.language, key)
+  }
+
   function statusLabel() {
-    if (isRecording) return strings.t("status.recording")
-    if (isTranscribing) return strings.t("status.transcribing")
-    return strings.t("status.ready")
+    if (isLoading && isRecording) return tr("status.loading")
+    if (isRecording) return tr("status.recording")
+    if (isTranscribing) return tr("status.transcribing")
+    return tr("status.ready")
   }
 
   function tooltipLabel() {
-    if (isRecording) return strings.t("tooltip.recording")
-    if (isTranscribing) return strings.t("tooltip.transcribing")
-    return strings.t("tooltip.idle")
-  }
-
-  Commons.Translations {
-    id: strings
-    directory: Qt.resolvedUrl("i18n")
+    if (isLoading && isRecording) return tr("tooltip.loading")
+    if (isRecording) return tr("tooltip.recording")
+    if (isTranscribing) return tr("tooltip.transcribing")
+    return tr("tooltip.idle")
   }
 
   Timer {
@@ -211,7 +214,7 @@ BarWidget {
 
         Text {
           textFormat: Text.PlainText
-          text: strings.t("popup.model")
+          text: root.tr("popup.model")
           color: Util.alpha(Commons.Color.popups.text, 0.65)
           font.family: Style.font.family
           font.pixelSize: Style.font.caption
@@ -221,7 +224,7 @@ BarWidget {
           textFormat: Text.PlainText
           width: parent.width
           elide: Text.ElideRight
-          text: root.activeModel !== "" ? root.activeModel : strings.t("popup.noModel")
+          text: root.activeModel !== "" ? root.activeModel : root.tr("popup.noModel")
           color: Commons.Color.popups.text
           font.family: Style.font.family
           font.pixelSize: Style.font.body
@@ -235,7 +238,7 @@ BarWidget {
 
         Text {
           textFormat: Text.PlainText
-          text: strings.t("popup.language")
+          text: root.tr("popup.language")
           color: Util.alpha(Commons.Color.popups.text, 0.65)
           font.family: Style.font.family
           font.pixelSize: Style.font.caption
@@ -247,7 +250,7 @@ BarWidget {
 
           Repeater {
             model: [
-              { code: "auto", label: strings.t("popup.langAuto") },
+              { code: "auto", label: root.tr("popup.langAuto") },
               { code: "es", label: "ES" },
               { code: "en", label: "EN" }
             ]
@@ -297,7 +300,7 @@ BarWidget {
         Text {
           textFormat: Text.PlainText
           anchors.centerIn: parent
-          text: root.overlayPill ? strings.t("popup.pillOn") : strings.t("popup.pillOff")
+          text: root.overlayPill ? root.tr("popup.pillOn") : root.tr("popup.pillOff")
           color: Commons.Color.popups.text
           font.family: Style.font.family
           font.pixelSize: Style.font.caption
@@ -329,7 +332,7 @@ BarWidget {
 
           Text {
             textFormat: Text.PlainText
-            text: root.copiedFlash ? strings.t("popup.copied") : strings.t("popup.lastTranscript")
+            text: root.copiedFlash ? root.tr("popup.copied") : root.tr("popup.lastTranscript")
             color: root.copiedFlash ? Commons.Color.accent : Util.alpha(Commons.Color.popups.text, 0.65)
             font.family: Style.font.family
             font.pixelSize: Style.font.caption
@@ -376,8 +379,8 @@ BarWidget {
             textFormat: Text.PlainText
             anchors.centerIn: parent
             text: root.isRecording
-              ? strings.t("popup.stopDictation")
-              : (root.isTranscribing ? strings.t("popup.cancel") : strings.t("popup.startDictation"))
+              ? root.tr("popup.stopDictation")
+              : (root.isTranscribing ? root.tr("popup.cancel") : root.tr("popup.startDictation"))
             color: Commons.Color.background
             font.family: Style.font.family
             font.pixelSize: Style.font.caption
@@ -405,7 +408,7 @@ BarWidget {
           Text {
             textFormat: Text.PlainText
             anchors.centerIn: parent
-            text: strings.t("popup.openSettings")
+            text: root.tr("popup.openSettings")
             color: Commons.Color.popups.text
             font.family: Style.font.family
             font.pixelSize: Style.font.caption

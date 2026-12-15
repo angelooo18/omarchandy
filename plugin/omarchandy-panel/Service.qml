@@ -5,6 +5,7 @@ import Quickshell.Wayland
 import qs.Commons
 import qs.Commons as Commons
 import qs.Ui
+import "I18nStrings.js" as Strings
 
 Item {
   id: root
@@ -15,6 +16,7 @@ Item {
   property string detailText: ""
   property string lastTranscript: ""
   property int elapsedSeconds: 0
+  property bool modelLoading: false
 
   // Live audio waveform bars (12 normalized floats 0.08..1.0)
   property real audioLevel: 0.0
@@ -31,9 +33,8 @@ Item {
   readonly property bool isRecording: dictationState === "recording"
   readonly property bool isTranscribing: dictationState === "transcribing"
 
-  Commons.Translations {
-    id: strings
-    directory: Qt.resolvedUrl("i18n")
+  function tr(key) {
+    return Strings.t(Commons.I18n.language, key)
   }
 
   function formatElapsed(sec) {
@@ -79,6 +80,7 @@ Item {
       elapsedTimer.stop()
       spinnerTimer.stop()
       audioLevel = 0.0
+      modelLoading = false
     }
   }
 
@@ -171,34 +173,57 @@ Item {
     }
   }
 
-  // Event-driven Handy journal watcher: immediately clears transcribing state
-  // if Handy finishes with empty speech / silence or cancels internally.
+  // Authoritative event-driven Handy log watcher: tails Handy's debug log
+  // (~/.local/share/com.pais.handy/logs/handy.log) so every recording,
+  // transcribing, cold model load, silence/VAD drop, cancel, or failure
+  // stays 100% synchronized with Handy's real engine state in milliseconds.
   Process {
-    id: journalWatcher
+    id: handyLogWatcher
     running: true
-    command: ["journalctl", "--user", "-u", "omarchandy-handy.service", "-f", "-n", "0", "-o", "cat"]
+    command: [
+      "bash", "-c",
+      "log=\"${XDG_DATA_HOME:-$HOME/.local/share}/com.pais.handy/logs/handy.log\"; " +
+      "mkdir -p \"${log%/*}\"; touch \"$log\"; exec tail -F -n 0 \"$log\" 2>/dev/null"
+    ]
     stdout: SplitParser {
       onRead: function(line) {
         var s = String(line || "")
-        if (root.isTranscribing) {
-          if (s.indexOf("Transcription result is empty") !== -1
-              || s.indexOf("empty transcription") !== -1
-              || s.indexOf("No speech detected") !== -1
-              || s.indexOf("Transcription failed") !== -1
-              || s.indexOf("Model not loaded") !== -1
-              || s.indexOf("Model not found") !== -1
-              || s.indexOf("cancelled") !== -1) {
-            root.applyState("idle", "", "")
-            resetStateProc.running = true
+        if (s.indexOf("transcribe_init_backends") !== -1 && root.isActive) {
+          root.modelLoading = true
+          return
+        }
+        if (s.indexOf("Loaded transcribe-cpp model") !== -1) {
+          root.modelLoading = false
+          return
+        }
+        if (s.indexOf("tray apply:") !== -1) {
+          if (s.indexOf("icon=resources/recording.png") !== -1) {
+            if (!root.isRecording)
+              root.applyState("recording", root.dictationMode || "toggle", "")
+          } else if (s.indexOf("icon=resources/transcribing.png") !== -1) {
+            if (!root.isTranscribing)
+              root.applyState("transcribing", "", "")
+          } else if (s.indexOf("icon=resources/handy.png") !== -1 && s.indexOf("busy=false") !== -1) {
+            if (root.isActive) {
+              root.applyState("idle", "", "")
+              Quickshell.execDetached(["omarchandy-ctl", "reset"])
+            }
           }
+          return
+        }
+        if (root.isActive && (
+            s.indexOf("Recording produced no audio samples") !== -1
+            || s.indexOf("Operation cancellation completed") !== -1
+            || s.indexOf("Transcription result is empty") !== -1
+            || s.indexOf("The microphone sent only digital silence") !== -1
+            || s.indexOf("Transcription failed") !== -1
+            || s.indexOf("Model not loaded") !== -1
+            || s.indexOf("Model not found") !== -1)) {
+          root.applyState("idle", "", "")
+          Quickshell.execDetached(["omarchandy-ctl", "reset"])
         }
       }
     }
-  }
-
-  Process {
-    id: resetStateProc
-    command: ["omarchandy-ctl", "reset"]
   }
 
   Timer {
@@ -324,13 +349,13 @@ Item {
           }
         }
 
-        // Elapsed time or transcribing status
+        // Elapsed time, model-loading notice, or transcribing status
         Text {
           textFormat: Text.PlainText
           anchors.verticalCenter: parent.verticalCenter
           text: root.isRecording
-            ? root.formatElapsed(root.elapsedSeconds)
-            : strings.t("overlay.transcribing")
+            ? (root.modelLoading ? root.tr("overlay.loading") : root.formatElapsed(root.elapsedSeconds))
+            : root.tr("overlay.transcribing")
           color: Commons.Color.popups.text
           font.family: Style.font.family
           font.pixelSize: Style.font.body
@@ -350,7 +375,7 @@ Item {
             id: escLabel
             textFormat: Text.PlainText
             anchors.centerIn: parent
-            text: strings.t("overlay.escHint")
+            text: root.tr("overlay.escHint")
             color: Util.alpha(Commons.Color.popups.text, 0.72)
             font.family: Style.font.family
             font.pixelSize: Math.max(10, Style.font.caption)
