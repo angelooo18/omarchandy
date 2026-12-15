@@ -18,9 +18,9 @@ Item {
   property int elapsedSeconds: 0
   property bool modelLoading: false
 
-  // Live audio waveform bars (12 normalized floats 0.08..1.0)
+  // Live 16-bar vocal spectrum (normalized floats 0.08..1.0)
   property real audioLevel: 0.0
-  property var bars: [0.12, 0.16, 0.22, 0.28, 0.34, 0.40, 0.40, 0.34, 0.28, 0.22, 0.16, 0.12]
+  property var bars: [0.08, 0.08, 0.08, 0.08, 0.08, 0.08, 0.08, 0.08, 0.08, 0.08, 0.08, 0.08, 0.08, 0.08, 0.08, 0.08]
   property int spinnerStep: 0
 
   // Preferences loaded from ~/.config/omarchandy/config.json and Handy's settings_store.json
@@ -166,7 +166,7 @@ Item {
           var data = JSON.parse(line)
           if (typeof data.level === "number")
             root.audioLevel = Math.max(0.0, Math.min(1.0, data.level))
-          if (Array.isArray(data.bars) && data.bars.length === 12)
+          if (Array.isArray(data.bars) && data.bars.length === 16)
             root.bars = data.bars
         } catch (e) {}
       }
@@ -235,15 +235,16 @@ Item {
 
   Timer {
     id: spinnerTimer
-    interval: 90
+    interval: 70
     repeat: true
     onTriggered: {
-      root.spinnerStep = (root.spinnerStep + 1) % 12
+      root.spinnerStep = (root.spinnerStep + 1) % 32
       var next = []
-      for (var i = 0; i < 12; i++) {
-        var d = Math.abs(i - root.spinnerStep)
-        var v = Math.max(0.16, 0.85 - d * 0.22)
-        next.push(v)
+      var phase = root.spinnerStep * 0.39
+      for (var i = 0; i < 16; i++) {
+        var wave = 0.5 + 0.5 * Math.sin(phase - i * 0.52)
+        var center = 1.0 - 0.35 * Math.abs((i - 7.5) / 7.5)
+        next.push(0.14 + 0.68 * wave * center)
       }
       root.bars = next
     }
@@ -323,27 +324,30 @@ Item {
           }
         }
 
-        // 12-bar live waveform visualizer
+        // 16-bar live multi-band vocal spectrum visualizer
         Row {
           anchors.verticalCenter: parent.verticalCenter
-          spacing: Style.space(3)
-          height: Style.space(22)
+          spacing: Style.space(2.5)
+          height: Style.space(26)
 
           Repeater {
-            model: 12
+            model: 16
             delegate: Rectangle {
               required property int index
-              readonly property real barVal: (root.bars && index < root.bars.length) ? Number(root.bars[index]) : 0.14
-              width: Style.space(3)
-              height: Math.max(Style.space(4), Math.round(Style.space(22) * barVal))
-              radius: Style.cornerRadius > 0 ? width / 2 : 0
+              readonly property real barVal: (root.bars && index < root.bars.length) ? Number(root.bars[index]) : 0.08
+              readonly property bool speaking: root.isRecording && barVal > 0.16
+              width: Math.max(2, Math.round(Style.space(3)))
+              height: Math.max(Style.space(4), Math.round(Style.space(26) * barVal))
+              radius: width / 2
               anchors.verticalCenter: parent.verticalCenter
               color: root.isRecording
-                ? Commons.Color.accent
-                : Util.alpha(Commons.Color.popups.text, 0.72)
+                ? (speaking
+                    ? Util.alpha(Commons.Color.accent, 0.65 + 0.35 * barVal)
+                    : Util.alpha(Commons.Color.popups.text, 0.34))
+                : Util.alpha(Commons.Color.popups.text, 0.35 + 0.50 * barVal)
 
               Behavior on height {
-                NumberAnimation { duration: Style.duration(55); easing.type: Easing.OutCubic }
+                NumberAnimation { duration: Style.duration(30); easing.type: Easing.OutQuad }
               }
             }
           }

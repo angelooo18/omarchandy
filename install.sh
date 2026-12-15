@@ -23,7 +23,9 @@ cmake --install "$ROOT_DIR/build" --prefix "$HOME/.local"
 
 echo "==> Installing helper scripts and Omarchy dictation adapter..."
 install -d "$HOME/.local/bin"
-install -m 0755 "$ROOT_DIR"/scripts/* "$HOME/.local/bin/"
+for script in "$ROOT_DIR"/scripts/*; do
+  [[ -f "$script" ]] && install -m 0755 "$script" "$HOME/.local/bin/"
+done
 
 echo "==> Hiding Handy's native launcher entry..."
 install -d "$DATA_HOME/applications"

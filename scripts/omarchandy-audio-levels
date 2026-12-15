@@ -1,82 +1,206 @@
 #!/usr/bin/env python3
-"""Stream live microphone RMS levels as compact JSON lines while recording.
+"""Stream live multi-band microphone vocal levels as compact JSON lines.
 
-Started only while recording is active and terminated immediately when
-recording stops, so it uses zero CPU when idle.
+Automatically follows the microphone selected in Handy's settings_store.json
+(falling back to the PipeWire/PulseAudio default input) and computes an 8-band
+Goertzel vocal spectrum (160 Hz - 4.8 kHz) with adaptive noise gating and AGC,
+rendered as 16 symmetric bars at ~31 FPS. Runs only while recording (0% idle CPU).
 """
 
 import array
 import json
 import math
+import os
 import signal
 import subprocess
 import sys
+from pathlib import Path
 
 signal.signal(signal.SIGPIPE, signal.SIG_DFL)
 
+SAMPLE_RATE = 16000
+CHUNK_SAMPLES = 512  # 32ms @ 16kHz (~31 FPS)
+CHUNK_BYTES = CHUNK_SAMPLES * 2
+WINDOW_SAMPLES = 256  # Hann-windowed slice for crisp low-CPU Goertzel DFT
+
+# 8 logarithmic vocal bands: fundamental warmth in the center -> consonants at edges.
+BAND_FREQS = (160.0, 280.0, 480.0, 800.0, 1300.0, 2100.0, 3300.0, 4800.0)
+# Slight perceptual compensation so higher consonant bands remain visibly expressive.
+BAND_WEIGHTS = (0.85, 1.00, 1.05, 1.15, 1.28, 1.45, 1.70, 1.95)
+BAR_COUNT = 16
+
+
+def resolve_selected_device() -> str | None:
+    """Resolve Handy's selected_microphone description/name to a PulseAudio source name."""
+    data_home = Path(os.environ.get("XDG_DATA_HOME", Path.home() / ".local" / "share"))
+    settings_path = data_home / "com.pais.handy" / "settings_store.json"
+    if not settings_path.is_file():
+        return None
+    try:
+        data = json.loads(settings_path.read_text(encoding="utf-8"))
+        wanted = (data.get("settings") or {}).get("selected_microphone")
+    except Exception:
+        return None
+    if not wanted or not isinstance(wanted, str):
+        return None
+    wanted = wanted.strip()
+    if not wanted:
+        return None
+
+    try:
+        out = subprocess.check_output(["pactl", "list", "sources"], text=True, stderr=subprocess.DEVNULL)
+    except Exception:
+        return None
+
+    cur_name = ""
+    cur_desc = ""
+    wanted_low = wanted.lower()
+    fallback_partial = None
+
+    def check_pair() -> str | None:
+        nonlocal fallback_partial
+        if not cur_name or cur_name.endswith(".monitor"):
+            return None
+        if cur_desc == wanted or cur_name == wanted:
+            return cur_name
+        if cur_desc.lower() == wanted_low or cur_name.lower() == wanted_low:
+            return cur_name
+        if wanted_low in cur_desc.lower() and fallback_partial is None:
+            fallback_partial = cur_name
+        return None
+
+    for raw in out.splitlines():
+        line = raw.strip()
+        if line.startswith("Source #"):
+            hit = check_pair()
+            if hit:
+                return hit
+            cur_name = ""
+            cur_desc = ""
+        elif line.startswith("Name:"):
+            cur_name = line[5:].strip()
+        elif line.startswith("Description:"):
+            cur_desc = line[12:].strip()
+
+    hit = check_pair()
+    return hit or fallback_partial
+
+
+def precompute_hann(n: int) -> tuple[float, ...]:
+    inv = 2.0 * math.pi / (n - 1)
+    return tuple(0.5 * (1.0 - math.cos(inv * i)) for i in range(n))
+
+
+def precompute_goertzel_coeffs(freqs: tuple[float, ...], sr: int) -> tuple[float, ...]:
+    return tuple(2.0 * math.cos(2.0 * math.pi * f / sr) for f in freqs)
+
+
+def goertzel_mag(windowed: list[float], coeff: float, norm: float) -> float:
+    s1 = 0.0
+    s2 = 0.0
+    for x in windowed:
+        s0 = x + coeff * s1 - s2
+        s2 = s1
+        s1 = s0
+    power = s1 * s1 + s2 * s2 - coeff * s1 * s2
+    return math.sqrt(power) * norm if power > 0.0 else 0.0
+
 
 def main() -> None:
+    device = resolve_selected_device()
     cmd = [
         "parec",
         "--format=s16le",
         "--channels=1",
         "--rate=16000",
-        "--latency-msec=40",
+        "--latency-msec=33",
+        "--client-name=omarchy-level-meter",
     ]
-    proc = subprocess.Popen(
-        cmd,
-        stdout=subprocess.PIPE,
-        stderr=subprocess.DEVNULL,
-    )
+    if device:
+        cmd.append(f"--device={device}")
+
+    proc = subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL)
     assert proc.stdout is not None
 
-    # 1280 bytes = 640 samples = 40ms @ 16kHz (~25 fps)
-    chunk_bytes = 1280
-    bars = [0.08] * 12
-    phase = 0.0
+    hann = precompute_hann(WINDOW_SAMPLES)
+    coeffs = precompute_goertzel_coeffs(BAND_FREQS, SAMPLE_RATE)
+    mag_norm = 2.0 / (WINDOW_SAMPLES * 32768.0)
+
+    bars = [0.08] * BAR_COUNT
+    noise_floor = 0.004
+    peak_ref = 0.06
+    frame_idx = 0
+
     try:
         while True:
-            raw = proc.stdout.read(chunk_bytes)
+            raw = proc.stdout.read(CHUNK_BYTES)
             if not raw:
                 break
             samples = array.array("h")
             samples.frombytes(raw[: len(raw) - (len(raw) % 2)])
-            if not samples:
+            n = len(samples)
+            if n < WINDOW_SAMPLES:
                 continue
 
-            # Compute overall RMS and split into 6 sub-windows for organic bar motion.
-            n = len(samples)
+            # Split chunk into two slightly offset slices so left/right halves of
+            # the symmetric meter shimmer naturally rather than mirroring identically.
             sq = sum(s * s for s in samples)
             rms = math.sqrt(sq / n) / 32768.0
-            # Perceptual compression so quiet speech is still visibly lively.
-            level = min(1.0, math.pow(rms * 6.5, 0.58))
 
-            # Shape a symmetric 12-bar waveform (center tallest, gentle taper at edges)
-            # modulated by sub-window energy for fluid Superwhisper-like responsiveness.
-            phase += 0.42
-            step = max(1, n // 6)
-            sub_levels = []
-            for k in range(6):
-                seg = samples[k * step : (k + 1) * step]
-                if seg:
-                    sr = math.sqrt(sum(s * s for s in seg) / len(seg)) / 32768.0
-                    sub_levels.append(min(1.0, math.pow(sr * 7.0, 0.58)))
-                else:
-                    sub_levels.append(level)
+            # Adaptive noise floor: drops fast on silence, drifts up slowly on steady hum.
+            if frame_idx < 4:
+                noise_floor = min(0.02, noise_floor * 0.6 + rms * 0.4)
+            elif rms < noise_floor * 1.45:
+                noise_floor = noise_floor * 0.94 + rms * 0.06
+            else:
+                noise_floor = min(0.025, noise_floor * 0.998 + rms * 0.002)
 
-            new_bars = []
-            for i in range(12):
-                dist = abs(i - 5.5) / 5.5
-                envelope = 1.0 - 0.52 * (dist * dist)
-                sub = sub_levels[min(5, int(abs(i - 5.5)))]
-                wave = 0.82 + 0.18 * math.sin(phase + i * 0.85)
-                target = max(0.10, min(1.0, (0.55 * level + 0.45 * sub) * envelope * wave))
-                # Fast attack, smooth decay.
-                prev = bars[i]
-                smoothed = prev * 0.35 + target * 0.65 if target > prev else prev * 0.68 + target * 0.32
-                new_bars.append(round(smoothed, 3))
+            gated_rms = max(0.0, rms - noise_floor * 1.25)
+
+            # Adaptive vocal AGC: fast attack on louder speech, gentle release (~3s).
+            if gated_rms > peak_ref:
+                peak_ref = peak_ref * 0.45 + gated_rms * 0.55
+            else:
+                peak_ref = max(0.035, peak_ref * 0.985)
+
+            level = min(1.0, math.pow(gated_rms / max(0.035, peak_ref), 0.68)) if gated_rms > 0.0005 else 0.0
+
+            # Compute 8-band vocal spectrum on the latest 256 samples.
+            tail = samples[n - WINDOW_SAMPLES :]
+            windowed = [tail[i] * hann[i] for i in range(WINDOW_SAMPLES)]
+
+            # Also measure first-half RMS vs second-half RMS for subtle stereo-like sway.
+            half = n // 2
+            rms_a = math.sqrt(sum(s * s for s in samples[:half]) / half) / 32768.0
+            rms_b = math.sqrt(sum(s * s for s in samples[half:]) / (n - half)) / 32768.0
+            tilt_l = 0.90 + 0.20 * min(1.0, rms_a / max(0.001, rms_a + rms_b) * 2.0)
+            tilt_r = 0.90 + 0.20 * min(1.0, rms_b / max(0.001, rms_a + rms_b) * 2.0)
+
+            band_vals = []
+            gain = 1.0 / max(0.030, peak_ref * 0.85)
+            for b_idx, coeff in enumerate(coeffs):
+                mag = goertzel_mag(windowed, coeff, mag_norm)
+                gated = max(0.0, mag - noise_floor * 0.55)
+                val = min(1.0, math.pow(gated * gain * BAND_WEIGHTS[b_idx], 0.65)) if gated > 0.0002 else 0.0
+                # Blend a touch of overall vocal envelope so bars feel cohesive.
+                band_vals.append(min(1.0, 0.78 * val + 0.22 * level))
+
+            # Map 8 vocal bands symmetrically across 16 bars:
+            # bars 7,8 = band 0 (warm center) ... bars 0,15 = band 7 (crisp outer edges).
+            new_bars = [0.08] * BAR_COUNT
+            for k in range(8):
+                edge_taper = 1.0 - 0.22 * ((k / 7.0) ** 1.5)
+                v_l = max(0.08, min(1.0, 0.08 + 0.92 * band_vals[k] * edge_taper * tilt_l))
+                v_r = max(0.08, min(1.0, 0.08 + 0.92 * band_vals[k] * edge_taper * tilt_r))
+                left_i = 7 - k
+                right_i = 8 + k
+                for idx, target in ((left_i, v_l), (right_i, v_r)):
+                    prev = bars[idx]
+                    smoothed = prev * 0.28 + target * 0.72 if target > prev else prev * 0.58 + target * 0.42
+                    new_bars[idx] = round(smoothed, 3)
 
             bars = new_bars
+            frame_idx += 1
             sys.stdout.write(json.dumps({"level": round(level, 3), "bars": bars}) + "\n")
             sys.stdout.flush()
     except (KeyboardInterrupt, BrokenPipeError):
